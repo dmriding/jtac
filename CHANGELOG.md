@@ -27,6 +27,7 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   and shuck-parser 0.2.11. With toml 1.2.3 the refusal of a policy key nested too deep
   names its line and column from the second level past the parser's limit; before, it
   never named a position.
+- (0.2.40) Dependencies: jiff 1.0.3.
 
 ## [0.2.37] - 2026-11-19
 
