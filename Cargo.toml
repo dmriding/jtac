@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.2.40"
+version = "0.2.41"
 edition = "2024"
 rust-version = "1.98"
 license = "FSL-1.1-ALv2"
@@ -12,12 +12,12 @@ authors = ["David Riding"]
 publish = true
 
 [workspace.dependencies]
-jtac-core = { path = "crates/jtac-core", version = "=0.2.40" }
-jtac-policy = { path = "crates/jtac-policy", version = "=0.2.40" }
-jtac-gate = { path = "crates/jtac-gate", version = "=0.2.40" }
-jtac-checks = { path = "crates/jtac-checks", version = "=0.2.40" }
-jtac-store = { path = "crates/jtac-store", version = "=0.2.40" }
-jtac-sign = { path = "crates/jtac-sign", version = "=0.2.40" }
+jtac-core = { path = "crates/jtac-core", version = "=0.2.41" }
+jtac-policy = { path = "crates/jtac-policy", version = "=0.2.41" }
+jtac-gate = { path = "crates/jtac-gate", version = "=0.2.41" }
+jtac-checks = { path = "crates/jtac-checks", version = "=0.2.41" }
+jtac-store = { path = "crates/jtac-store", version = "=0.2.41" }
+jtac-sign = { path = "crates/jtac-sign", version = "=0.2.41" }
 jtac-testkit = { path = "crates/jtac-testkit" }
 
 [workspace.lints.rust]
@@ -34,3 +34,7 @@ unimplemented = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# A signing command hashes its own binary: seconds per run unoptimized (issue 210).
+[profile.dev.package.sha2]
+opt-level = 3

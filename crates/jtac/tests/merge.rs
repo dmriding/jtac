@@ -70,6 +70,16 @@ fn failed_ref(commit: &str) -> String {
     format!("refs/jtac/failed/{}/{commit}", &commit[..2])
 }
 
+/// For a second run that must write a different document: `ts` is whole seconds, and origin
+/// takes an identical one as nothing new.
+fn next_second() {
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let was = now().unwrap().as_secs();
+    while now().unwrap().as_secs() == was {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 fn read_at(repo: &Repo, name: &str) -> Root {
     let out = repo.command("git", &["cat-file", "blob", &format!("{name}:root.json")]);
     assert!(out.status.success(), "{name} holds no document");
@@ -988,6 +998,7 @@ fn a_root_pushed_onto_the_tip_while_the_job_runs_is_judged_as_standing() {
     assert!(v["pushed"].to_string().contains(&root_ref(&merge)), "{v}");
     let first = read_root(&f.ci, &merge);
     f.ci.git(&["update-ref", "-d", &root_ref(&merge)]);
+    next_second();
     let (code, v, err) = f.job(&a[0], &f.main);
     assert_eq!(code, 0, "{v}{err}");
     let notes = v["verdict"]["notes"].to_string();
@@ -1895,6 +1906,7 @@ fn a_record_pushed_onto_the_tip_while_the_job_runs_is_judged_as_standing() {
     assert!(v["pushed"].to_string().contains(&name), "{v}");
     let first = read_record(ci, &r.second);
     ci.git(&["update-ref", "-d", &name]);
+    next_second();
     let (code, v, err) = r.concluded("failure", "", true);
     assert_eq!(code, 1, "{v}{err}");
     let notes = v["verdict"]["notes"].to_string();
