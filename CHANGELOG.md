@@ -24,8 +24,9 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   command it printed dropped them. A shallow cut refuses before any unit is judged, not
   after the rest of the range ran.
 - (0.2.39) Dependencies: clap 4.6.10, regex 1.13.2, globset 0.4.22, toml 1.2.3, shuck-ast
-  and shuck-parser 0.2.11. With toml 1.2.3 a policy key nested past the parser's depth is
-  refused with its line and column; before, that refusal named no position.
+  and shuck-parser 0.2.11. With toml 1.2.3 the refusal of a policy key nested too deep
+  names its line and column from the second level past the parser's limit; before, it
+  never named a position.
 
 ## [0.2.37] - 2026-11-19
 
