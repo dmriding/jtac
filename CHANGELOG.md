@@ -28,6 +28,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   names its line and column from the second level past the parser's limit; before, it
   never named a position.
 - (0.2.40) Dependencies: jiff 1.0.3.
+- (0.2.41) A debug build compiles `sha2` optimized, which takes seconds off each run of a
+  debug binary that signs.
 
 ## [0.2.37] - 2026-11-19
 
