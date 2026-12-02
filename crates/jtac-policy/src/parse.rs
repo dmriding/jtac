@@ -285,13 +285,23 @@ mod tests {
         }
     }
 
+    /// The parser's depth limit sets the column, so only the line and "past column 1" hold.
     #[test]
-    fn deep_dotted_key_reports_no_position_rather_than_one_one() {
+    fn a_key_nested_too_deep_is_placed_on_its_own_line_never_at_one_one() {
         let text = format!("version = 1\n{} = 1", vec!["a"; 200].join("."));
         let Err(PolicyError::Parse { position, detail }) = parse(&text) else {
             panic!("not a parse error");
         };
-        assert_eq!(position, None, "{detail}");
+        assert!(
+            matches!(position, Some((2, column)) if column > 1),
+            "{position:?} {detail}"
+        );
+    }
+
+    #[test]
+    fn a_start_the_text_cannot_hold_has_no_position_rather_than_one_one() {
+        assert_eq!(position("\u{e9}", 1), None);
+        assert_eq!(position("a", 2), None);
     }
 
     #[test]
