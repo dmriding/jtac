@@ -208,7 +208,7 @@ fn a_signer_is_confined_only_where_ssh_keygen_trusts_it_once_namespaces_is_gone(
     let sig = sign(&id, Namespace::Lever, MSG).unwrap();
     let dev = "dev@example.com";
     let other = "other@example.com";
-    let rows: [(&str, Line, bool); 6] = [
+    let rows: [(&str, Line, bool); 7] = [
         (
             "root only",
             (dev, "key", r#"namespaces="jtac-root-v1""#),
@@ -241,6 +241,15 @@ fn a_signer_is_confined_only_where_ssh_keygen_trusts_it_once_namespaces_is_gone(
         (
             "another key",
             (dev, "other", r#"namespaces="jtac-root-v1""#),
+            false,
+        ),
+        (
+            "lever named past an escaped quote, expired",
+            (
+                dev,
+                "key",
+                r#"namespaces="jtac-lever-v1,a\"b",valid-before="20200101""#,
+            ),
             false,
         ),
     ];

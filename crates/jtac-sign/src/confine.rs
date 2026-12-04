@@ -67,7 +67,7 @@ pub fn unscoped(trust: &[u8]) -> Vec<u8> {
         if i > 0 {
             out.push(b'\n');
         }
-        match std::str::from_utf8(line).ok().and_then(unscope) {
+        match unscope(&String::from_utf8_lossy(line)) {
             Some(kept) => out.extend_from_slice(kept.as_bytes()),
             None => out.extend_from_slice(line),
         }
@@ -75,7 +75,8 @@ pub fn unscoped(trust: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The line without its `namespaces` option; `None` where it has none or does not parse.
+/// The line without its `namespaces` option; `None` where it has none or does not parse. A
+/// line that is not UTF-8 is read lossily, as `confine` reads it.
 fn unscope(line: &str) -> Option<String> {
     let body = line.trim_start_matches(SPACE);
     if body.is_empty() || body.starts_with('#') {
@@ -128,12 +129,15 @@ fn options_token(rest: &str) -> Option<&str> {
     (!quoted).then_some(rest)
 }
 
+/// `\"` is an escape inside or outside quotes, as in `options_token` and ssh-keygen's
+/// `opt_dequote`, which takes no other.
 fn split_outside_quotes(s: &str, sep: char) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
+    let (mut quoted, mut prev) = (false, '\0');
     s.split(move |c: char| {
-        if c == '"' {
+        if c == '"' && prev != '\\' {
             quoted = !quoted;
         }
+        prev = c;
         c == sep && !quoted
     })
 }
@@ -167,7 +171,7 @@ mod tests {
     /// comments, blank lines and lines that do not parse keep every byte.
     #[test]
     fn unscoped_takes_off_the_namespaces_option_and_keeps_every_other_byte() {
-        let rows: [(&str, &str, &str); 8] = [
+        let rows: [(&str, &str, &str); 9] = [
             ("plain line", "d ssh-ed25519 AAAA c", "d ssh-ed25519 AAAA c"),
             (
                 "the only option",
@@ -200,6 +204,11 @@ mod tests {
                 "d namespaces=\"x ssh-ed25519 AAAA",
             ),
             ("blank", "", ""),
+            (
+                "an escaped quote in the list",
+                "d namespaces=\"a,b\\\"c\",valid-before=\"20200101\" ssh-ed25519 AAAA",
+                "d valid-before=\"20200101\" ssh-ed25519 AAAA",
+            ),
         ];
         for (name, line, want) in rows {
             let got = unscoped(format!("{line}\n{line}").as_bytes());
@@ -209,10 +218,8 @@ mod tests {
                 "{name}"
             );
         }
-        assert_eq!(
-            unscoped(b"\xff namespaces=\"x\" k\n"),
-            b"\xff namespaces=\"x\" k\n"
-        );
+        let lossy = unscoped(b"d namespaces=\"x\" ssh-ed25519 AAAA caf\xe9\n");
+        assert_eq!(lossy, "d ssh-ed25519 AAAA caf\u{fffd}\n".as_bytes());
     }
 
     #[test]

@@ -581,15 +581,16 @@ impl Refusal {
     /// `.jtac/signers` in the tree of `shown`, the commit as the command named it, is not a
     /// readable trust file.
     pub fn trust(shown: &str, what: &str) -> Self {
+        let shown = quoted(shown, "<rev>");
         Self::new(
             format!("`{TRUST_PATH}` at {shown} is {what}."),
             "Trust is read from a commit's tree, never the work tree, so a link or an edit \
              there cannot change who is trusted; a file that cannot be read must not read as \
              empty trust.",
             format!(
-                "Commit a plain `{TRUST_PATH}` under {TRUST_CAP} bytes to {shown} and run the \
-                 same jtac command again; one that takes `--signers FILE` reads a file of your \
-                 own instead."
+                "Run `git show {shown}:{TRUST_PATH}` to see what is there; the branch it came \
+                 from takes a plain file under {TRUST_CAP} bytes in its place, and a jtac \
+                 command that takes `--signers FILE` reads a file of your own instead."
             ),
         )
     }
@@ -597,7 +598,7 @@ impl Refusal {
     /// `.jtac/signers` at `shown` is object `id`, which a partial clone does not hold: the
     /// fetch, naming the commit it was read at.
     pub fn trust_missing(shown: &str, id: &str) -> Self {
-        let path = TRUST_PATH.to_owned();
+        let (shown, path) = (quoted(shown, "<rev>"), TRUST_PATH.to_owned());
         Self {
             what: format!(
                 "`{TRUST_PATH}` at {shown} is object {id}, which this clone does not hold."
@@ -872,7 +873,11 @@ mod tests {
         assert!(Refusal::repository(&link).how.contains("`x`"));
         let at = Refusal::trust_missing("origin/main", "abc123");
         assert!(at.what.contains("at origin/main") && at.how.contains("git fetch origin abc123"));
-        assert!(Refusal::trust("v1.0", "x").what.contains("at v1.0 is x"));
+        let tag = Refusal::trust("v1.0", "x");
+        assert!(
+            tag.what.contains("at v1.0 is x") && tag.how.contains("git show v1.0:.jtac/signers")
+        );
+        assert!(Refusal::trust("a\nb", "x").what.contains("at <rev> is x"));
         let shallow = RepoError::Shallow { what: "x".into() };
         assert!(Refusal::repository(&shallow).how.contains("--unshallow"));
         let (path, id) = ("x".to_owned(), "abc123".to_owned());
