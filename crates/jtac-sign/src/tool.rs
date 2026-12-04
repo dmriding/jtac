@@ -123,7 +123,7 @@ mod tests {
     /// Windows OpenSSH dies before its logger is up when `ProgramData` is unset, so a failure
     /// with nothing on stderr must still say what happened.
     #[test]
-    fn a_failure_reports_its_last_line_or_the_exit_status_and_blank_lines_are_skipped() {
+    fn a_silent_failure_reports_the_exit_status_and_blank_lines_are_skipped() {
         let sh = Tool::new("sh");
         let silent: [&OsStr; 2] = ["-c".as_ref(), "exit 3".as_ref()];
         let blank: [&OsStr; 2] = [
@@ -134,12 +134,20 @@ mod tests {
             SignError::Failed { stderr, .. } => stderr,
             other => panic!("{other}"),
         };
+        assert_eq!(what(&silent), "no output, exit status: 3");
+        assert_eq!(what(&blank), "real");
+    }
+
+    /// `-Y sign` opens with a progress line; the reason a token or an agent refused is last.
+    #[test]
+    fn a_failure_reports_its_last_line_not_the_progress_line_before_it() {
         let progress: [&OsStr; 2] = [
             "-c".as_ref(),
             "printf 'Signing data on standard input\\nwhy it failed\\n\\n' >&2; exit 255".as_ref(),
         ];
-        assert_eq!(what(&silent), "no output, exit status: 3");
-        assert_eq!(what(&blank), "real");
-        assert_eq!(what(&progress), "why it failed");
+        match Tool::new("sh").ok(&progress, b"").unwrap_err() {
+            SignError::Failed { stderr, .. } => assert_eq!(stderr, "why it failed"),
+            other => panic!("{other}"),
+        }
     }
 }
