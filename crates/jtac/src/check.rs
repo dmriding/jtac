@@ -65,15 +65,23 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         Some(rev) => Refusal::base(rev, &e),
         None => Refusal::repository(&e),
     })?;
-    if a.base.is_none() {
-        let unnamed = repo::unnamed(&repo).map_err(|e| Refusal::repository(&e))?;
-        notes.extend(unnamed.as_ref().map(default_note));
-    }
     let now = Ts::from_timestamp(jiff::Timestamp::now()).map_err(Refusal::internal)?;
+    let stored = lever::judged(&repo, &store, now, &mut notes)?;
+    let lost = match (a.base.is_none(), stored.unnamed) {
+        (true, true) => Some(format!("{BASE_LOST}, and {WAIVERS_LOST}")),
+        (true, false) => Some(BASE_LOST.to_owned()),
+        (false, true) => Some(WAIVERS_LOST.to_owned()),
+        (false, false) => None,
+    };
+    if let Some(lost) = lost {
+        let unnamed = repo::unnamed(&repo).map_err(|e| Refusal::repository(&e))?;
+        notes.extend(unnamed.as_ref().map(|u| default_note(u, &lost)));
+    }
     let mut file_cache = store.cache();
     let cache: Option<&mut dyn Cache> = signer.as_ref().map(|_| &mut file_cache as &mut dyn Cache);
+    let withheld_waivers = stored.shown(&head.commit, now);
     let offered = judge::Offered {
-        waivers: lever::offered(&repo, &store, &mut notes)?,
+        waivers: stored.counted,
         waivable: Vec::new(),
         adoption: judge::adoption(&repo, &head)?,
         checks: Checks::Run,
@@ -90,7 +98,8 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         notes.push("the policy on disk differs from HEAD's; the verdict used HEAD's".to_owned());
     }
     let Some((identity, gate)) = signer else {
-        let out = output::output(&j, notes, true, None);
+        let mut out = output::output(&j, notes, true, None);
+        out.withheld_waivers = withheld_waivers;
         return Ok(Printed::verdict(render::render(&out, a.json)?, out.pass));
     };
     let Some(cache) = cache else {
@@ -132,7 +141,8 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     if let (Some(remote), Some(s)) = (&a.push, &sent) {
         notes.extend(s.held.iter().map(|r| format!("{remote} holds {r}")));
     }
-    let out = output::output(&j, notes, false, root_id);
+    let mut out = output::output(&j, notes, false, root_id);
+    out.withheld_waivers = withheld_waivers;
     let mut printed = Printed::verdict(render::render(&out, a.json)?, out.pass);
     printed.warn = state::write(&store, &out).err();
     printed.note = sent.map(|s| s.text).filter(|t| !t.is_empty());
@@ -151,18 +161,23 @@ fn withheld(landed: &repo::Landed, j: &Judged, rooted: bool) -> bool {
     landed.commit == j.head.commit.hex() && j.verdict.pass && !rooted && !waived
 }
 
-/// The note for a clone that names no default branch for decision 69 to read: the state,
-/// what the base loses, and the command for that state
+/// What a clone that names no default branch loses: the base's reading (decision 69), and
+/// the signers file a stored waiver's signer is judged with (decision 71).
+const BASE_LOST: &str = "so the base ignores what that branch already holds";
+pub(crate) const WAIVERS_LOST: &str =
+    "so every stored waiver whose signature holds is offered with its signer unjudged";
+
+/// The note for a clone that names no default branch for decisions 69 and 71 to read: the
+/// state, what is `lost`, and the command for that state
 /// (`each_clone_that_names_no_default_branch_is_told_the_command_that_works_there`).
-fn default_note(unnamed: &repo::Unnamed) -> String {
+pub(crate) fn default_note(unnamed: &repo::Unnamed, lost: &str) -> String {
     const PLACE: &str = "<remote>";
-    const LOST: &str = "so the base ignores what that branch already holds";
     const HEAD: &str = "this clone does not name origin's default branch (`origin/HEAD` names \
                         no branch it holds)";
     match unnamed {
-        repo::Unnamed::Head => format!("{HEAD}, {LOST}; run `git remote set-head origin --auto`"),
+        repo::Unnamed::Head => format!("{HEAD}, {lost}; run `git remote set-head origin --auto`"),
         repo::Unnamed::Narrow => format!(
-            "{HEAD} and fetches single branches of origin, {LOST}; `git ls-remote --symref \
+            "{HEAD} and fetches single branches of origin, {lost}; `git ls-remote --symref \
              origin HEAD` names the branch: run `git remote set-branches --add origin <branch>` \
              where the clone does not hold it, then `git fetch origin`, then `git remote \
              set-head origin --auto`"
@@ -172,7 +187,7 @@ fn default_note(unnamed: &repo::Unnamed) -> String {
             let known = named.as_deref().filter(|name| *name != PLACE);
             format!(
                 "no remote of this clone is named `origin`, the one name the default branch is \
-                 read under, {LOST} and a commit it holds still gets a root; run `git remote \
+                 read under, {lost}, and a commit it holds still gets a root; run `git remote \
                  rename {} origin`{}",
                 known.unwrap_or(PLACE),
                 match known {

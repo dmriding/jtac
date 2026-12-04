@@ -78,7 +78,7 @@ pub fn withheld(j: &Judged, levers: &[levers::Withheld]) -> Vec<Withheld> {
     levers
         .iter()
         .filter_map(|w| {
-            let waiver = WaiverOut::of(&w.lever)?;
+            let waiver = WaiverOut::judged(&w.lever, Err(&w.withheld))?;
             let mut nodes = j.nodes.clone();
             nodes.push(w.lever.node.clone());
             let with = gate(&j.facts, &nodes, j.now);
@@ -95,7 +95,7 @@ pub fn withheld(j: &Judged, levers: &[levers::Withheld]) -> Vec<Withheld> {
             Some(Withheld {
                 commit: w.commit,
                 waiver,
-                why: w.why.clone(),
+                why: w.withheld.why(),
                 covers,
             })
         })
@@ -285,8 +285,8 @@ pub fn withheld_lines(withheld: &[Withheld]) -> String {
     for u in withheld {
         let _ = writeln!(
             s,
-            "  waiver  not applied ({}): {} {}",
-            u.why,
+            "  waiver  {}: {} {}",
+            u.waiver.not_applied().unwrap_or_default(),
             &u.commit.hex()[..12],
             u.waiver.line()
         );

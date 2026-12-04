@@ -121,7 +121,7 @@ fn invalid(v: &Verified) -> &str {
 
 fn unknown(v: &Verified) -> &str {
     match v {
-        Verified::Unknown { why } => why,
+        Verified::Unknown { why, .. } => why,
         other => panic!("{other:?}"),
     }
 }

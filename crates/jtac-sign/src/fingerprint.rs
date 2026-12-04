@@ -12,6 +12,19 @@ pub(crate) fn listed(stdout: &[u8]) -> Option<String> {
     sha256(fields.get(1))
 }
 
+/// The fingerprint of the base64 key blob a signers line holds, spelled as ssh-keygen prints
+/// it: SHA-256 of the decoded blob, base64 without padding. `None` for a blob that does not
+/// decode.
+pub(crate) fn of_key(blob: &str) -> Option<String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
+    let digest = jtac_core::Sha256Digest::of(STANDARD.decode(blob).ok()?);
+    Some(format!(
+        "SHA256:{}",
+        STANDARD_NO_PAD.encode(digest.as_bytes())
+    ))
+}
+
 fn fields(stdout: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(stdout)
         .lines()

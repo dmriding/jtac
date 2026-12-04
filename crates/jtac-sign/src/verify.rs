@@ -7,7 +7,7 @@ use std::process::Output;
 
 use jtac_core::{Signer, Ts};
 
-use crate::confine::confine;
+use crate::confine::{self, confine};
 use crate::fingerprint::printed;
 use crate::tool::{failure, first_line};
 use crate::{Namespace, SignError, Tool};
@@ -24,6 +24,9 @@ pub enum Verified {
     Unknown {
         /// No trust file, or what ssh-keygen said when it refused.
         why: String,
+        /// The file holds the signer's key on lines none of which lets it sign in this
+        /// namespace (`confine::confined`); read only to say why.
+        confined: bool,
     },
     /// The signature does not hold for these bytes, this namespace, or this signer.
     Invalid {
@@ -82,7 +85,12 @@ pub fn verify(
     let Some(trust) = trust else {
         return Ok(Verified::Unknown {
             why: "no trust file".into(),
+            confined: false,
         });
+    };
+    let held = || {
+        read.as_deref()
+            .is_some_and(|b| confine::confined(b, &signer.fingerprint, ns))
     };
     let confined_why = |why: String| Verified::Unknown {
         why: format!(
@@ -90,6 +98,7 @@ pub fn verify(
             ns.confined().unwrap_or("this document"),
             ns.as_str()
         ),
+        confined: held(),
     };
     if confined.as_deref().is_some_and(<[u8]>::is_empty) {
         return Ok(confined_why("no signers line names the namespace".into()));
@@ -118,7 +127,10 @@ pub fn verify(
         .unwrap_or_else(|| "not in the trust file".to_owned());
     Ok(match confined {
         Some(_) => confined_why(why),
-        None => Verified::Unknown { why },
+        None => Verified::Unknown {
+            why,
+            confined: held(),
+        },
     })
 }
 

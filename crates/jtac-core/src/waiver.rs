@@ -88,10 +88,10 @@ pub fn scope_at<'a>(
         Some(Scope::Rule { .. }) if body.expires.is_none() => return Err(OutOfScope::NoExpiry),
         Some(_) => {}
     }
+    if expired(body, now) {
+        return Err(OutOfScope::Expired);
+    }
     if let Some(expires) = body.expires {
-        if expires < now {
-            return Err(OutOfScope::Expired);
-        }
         // The cap runs from when the waiver was written; `now` may come weeks later.
         let written = node.ts.timestamp().as_second();
         if expires.timestamp().as_second() - written > MAX_WAIVER_SECS {
@@ -99,6 +99,12 @@ pub fn scope_at<'a>(
         }
     }
     Ok(body)
+}
+
+/// Whether `body`'s `expires` is before `now`: the one expiry rule, which `scope_at` applies
+/// and the local gate reads to skip a stored waiver before its signature is checked.
+pub fn expired(body: &LeverBody, now: Ts) -> bool {
+    body.expires.is_some_and(|e| e < now)
 }
 
 /// Whether a rule waiver covers `finding`: same rule, path equal to or under the prefix by

@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use jtac_core::{Body, Counts, GitOid, ObservedCheck, Outcome, Sha256Digest, Signer, State};
-use jtac_gate::{Ci, CommitFact, PolicyKind, Reading, Row, Trust, Via};
+use jtac_gate::{Ci, CommitFact, PolicyKind, Reading, Row, Trust, Via, WaiverFact, WaiverTrust};
 use jtac_store::Store;
 use serde::Serialize;
 
@@ -191,10 +191,15 @@ pub struct WaiverRow {
 }
 
 impl WaiverRow {
-    /// One line: the commit, then the waiver's own line, then trust.
+    /// One line: the commit, then the waiver's own line, then trust and, for one this
+    /// reader withheld, why.
     pub fn line(&self) -> String {
+        let not = self
+            .waiver
+            .not_applied()
+            .map_or(String::new(), |n| format!("; {n}"));
         format!(
-            "{} {} ({})",
+            "{} {} ({}{not})",
             short(&self.commit),
             self.waiver.line(),
             self.trust
@@ -202,10 +207,10 @@ impl WaiverRow {
     }
 }
 
-fn trust_name(t: &Trust) -> &'static str {
-    match t {
-        Trust::Trusted => "trusted",
-        _ => "unknown",
+fn trust_name(trusted: bool) -> &'static str {
+    match trusted {
+        true => "trusted",
+        false => "unknown",
     }
 }
 
@@ -267,7 +272,7 @@ impl Survey {
                     },
                     root: fact.and_then(|f| f.id),
                     signer: fact.and_then(|f| f.signer.clone()),
-                    trust: fact.map(|f| trust_name(&f.trust)),
+                    trust: fact.map(|f| trust_name(f.trust == Trust::Trusted)),
                     policy_version: fact.map(|f| f.policy_version),
                     gate_version: fact.map(|f| f.gate_version.clone()),
                     invalid: r.invalid.clone(),
@@ -331,11 +336,16 @@ impl Survey {
                 continue;
             };
             for (lever, trust) in s.root.levers.iter().zip(&fact.waiver_trust) {
-                if let Some(waiver) = WaiverOut::of(lever) {
+                let judged = jtac_gate::waiver(&WaiverFact {
+                    root_trusted: fact.trust == Trust::Trusted,
+                    signer: *trust,
+                    after: None,
+                });
+                if let Some(waiver) = WaiverOut::judged(lever, judged.as_ref().map(|_| ())) {
                     out.push(WaiverRow {
                         commit: fact.commit,
                         waiver,
-                        trust: trust_name(trust),
+                        trust: trust_name(*trust == WaiverTrust::Trusted),
                     });
                 }
             }
@@ -345,12 +355,13 @@ impl Survey {
 
     /// Valid roots whose signer, or any of whose waivers' signers, no trust file names.
     pub fn unknown_signers(&self) -> u64 {
-        let unknown = |t: &Trust| !matches!(t, Trust::Trusted);
+        let unknown = |t: &WaiverTrust| *t != WaiverTrust::Trusted;
         self.ledger
             .roots
             .iter()
             .filter(|r| {
-                r.invalid.is_none() && (unknown(&r.trust) || r.waiver_trust.iter().any(unknown))
+                r.invalid.is_none()
+                    && (r.trust != Trust::Trusted || r.waiver_trust.iter().any(unknown))
             })
             .count() as u64
     }

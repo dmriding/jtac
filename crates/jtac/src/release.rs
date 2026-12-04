@@ -132,6 +132,7 @@ pub fn release(a: &ReleaseArgs, cwd: &Path) -> Result<Printed, Refusal> {
         verify: a.verify,
         pass: false,
         notes,
+        waivers: s.waivers_out(),
     };
     o.notes.extend(s.ledger.notes.iter().cloned());
     o.decide(&verdict);
@@ -168,6 +169,7 @@ fn unattested(a: &ReleaseArgs, tag: &facts::Tag) -> Result<Printed, Refusal> {
         verify: true,
         pass: false,
         notes: Vec::new(),
+        waivers: Vec::new(),
     };
     printed(&o, a.json)
 }

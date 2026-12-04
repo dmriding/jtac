@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::attest::Attested;
 use crate::output::plain;
-use crate::survey::short;
+use crate::survey::{WaiverRow, short};
 
 /// One run, as `--json` shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -64,6 +64,9 @@ pub struct ReleaseOut {
     pub pass: bool,
     /// Skipped refs, parent roots this clone lacks.
     pub notes: Vec<String>,
+    /// Every waiver a valid root in the range carries, counted or withheld under this trust
+    /// file (DESIGN.md section 15.3).
+    pub waivers: Vec<WaiverRow>,
 }
 
 /// A waived commit and the merge whose CI waiver it was read through.
@@ -188,6 +191,9 @@ pub fn render(o: &ReleaseOut) -> String {
             format!(" through the CI waiver on {}", short(&t.merge))
         });
         let _ = writeln!(s, "  waived    {}{by}", short(c));
+    }
+    for w in &o.waivers {
+        let _ = writeln!(s, "  waiver    {}", w.line());
     }
     for c in &o.absent {
         let _ = writeln!(s, "  absent    {} no root", c.hex());
