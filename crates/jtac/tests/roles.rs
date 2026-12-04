@@ -192,6 +192,25 @@ fn a_waiver_the_default_branch_confines_its_key_from_is_withheld_by_check_status
     assert_eq!(c["withheld_waivers"][0]["counted"], false);
 }
 
+/// A signers file on the default branch that no reader may trust is refused by `check` and
+/// `status`, naming the branch it was read at, never HEAD.
+#[test]
+fn a_default_branch_signers_file_too_large_to_trust_is_refused_naming_that_branch() {
+    let t = team(|_| Some(format!("{}\n", "#".repeat(1 << 20))));
+    t.remove_test();
+    t.waive_as(&t.dev, "dev@example.com", &["HEAD", "--reason", "obsolete"]);
+    for cmd in ["check", "status"] {
+        let out = t.repo.command(env!("CARGO_BIN_EXE_jtac"), &[cmd]);
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{cmd}: {stderr}");
+        assert!(
+            stderr.contains("`.jtac/signers` at origin/main is larger than the trust file cap"),
+            "{cmd}: {stderr}"
+        );
+        assert!(!stderr.contains("at HEAD"), "{cmd}: {stderr}");
+    }
+}
+
 /// The override key clears what the confined key could not, and the withheld waivers, a CI
 /// waiver among them, ride in no root.
 #[test]

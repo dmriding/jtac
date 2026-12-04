@@ -4,9 +4,6 @@
 //! sees the file; a developer's line, which names none, is not in what it sees. A line is
 //! read as ssh-keygen reads it, so no spelling means one thing here and another there.
 
-use crate::Namespace;
-use crate::fingerprint::of_key;
-
 /// `trust` reduced to the lines whose `namespaces` option names `ns`, bytes unchanged.
 pub fn confine(trust: &[u8], ns: &str) -> Vec<u8> {
     let mut out = Vec::new();
@@ -37,65 +34,9 @@ fn names(line: &str, ns: &str) -> bool {
     let Some(options) = past_principals(line).and_then(options_token) else {
         return false;
     };
-    !is_key_type(options) && matches!(namespaces(options), Named::List(l) if listed(l, ns))
-}
-
-/// Whether `trust` holds the key `fingerprint` names on lines none of which lets it sign in
-/// `ns` (DESIGN.md section 15.3): what tells a key the file confines from one it does not
-/// name. ssh-keygen decides whether a signature is trusted; this only says why it was not.
-/// A line with no option lets a key sign in every namespace `confine` does not guard
-/// (`a_key_is_confined_only_where_every_line_for_it_names_other_namespaces`).
-pub fn confined(trust: &[u8], fingerprint: &str, ns: Namespace) -> bool {
-    let mut held = false;
-    for line in trust.split(|b| *b == b'\n') {
-        let line = String::from_utf8_lossy(line);
-        let Some((options, key)) = key_line(&line) else {
-            continue;
-        };
-        if of_key(key).as_deref() != Some(fingerprint) {
-            continue;
-        }
-        let lets = match options.map_or(Named::None, namespaces) {
-            Named::None => ns.confined().is_none(),
-            Named::List(list) => listed(list, ns.as_str()),
-            Named::Bad => false,
-        };
-        if lets {
-            return false;
-        }
-        held = true;
+    if is_key_type(options) {
+        return false;
     }
-    held
-}
-
-/// A line's options token, when it has one, and its base64 key; `None` for a comment, a
-/// blank line, or one with no key.
-fn key_line(line: &str) -> Option<(Option<&str>, &str)> {
-    let line = line.trim_start_matches(SPACE);
-    if line.is_empty() || line.starts_with('#') {
-        return None;
-    }
-    let rest = past_principals(line)?;
-    let first = options_token(rest)?;
-    let (options, rest) = match is_key_type(first) {
-        true => (None, rest),
-        false => (Some(first), &rest[first.len()..]),
-    };
-    let key = rest.split(SPACE).filter(|f| !f.is_empty()).nth(1)?;
-    Some((options, key))
-}
-
-/// What an options token says of `namespaces`.
-enum Named<'a> {
-    /// No such option.
-    None,
-    /// The quoted, comma-separated list.
-    List(&'a str),
-    /// Given twice or unquoted, which ssh-keygen rejects.
-    Bad,
-}
-
-fn namespaces(options: &str) -> Named<'_> {
     let mut found = None;
     for opt in split_outside_quotes(options, ',') {
         let Some((name, value)) = opt.split_once('=') else {
@@ -105,19 +46,59 @@ fn namespaces(options: &str) -> Named<'_> {
             continue;
         }
         if found.is_some() {
-            return Named::Bad;
+            return false;
         }
         found = Some(value);
     }
-    match found.map(|v| v.strip_prefix('"').and_then(|v| v.split_once('"'))) {
-        None => Named::None,
-        Some(Some((list, _))) => Named::List(list),
-        Some(None) => Named::Bad,
-    }
+    let Some((list, _)) = found.and_then(|v| v.strip_prefix('"')?.split_once('"')) else {
+        return false;
+    };
+    list.split(',').any(|named| named == ns)
 }
 
-fn listed(list: &str, ns: &str) -> bool {
-    list.split(',').any(|named| named == ns)
+/// `trust` with the `namespaces` option taken off every line and every other byte kept: the
+/// file ssh-keygen judges again after it refused a signer, so the option, and nothing jtac
+/// reads into a line, is what tells `not-permitted` from `unknown-signer` (DESIGN.md
+/// section 15.3). Principals, patterns and validity stay ssh-keygen's to read
+/// (`a_signer_is_confined_only_where_ssh_keygen_trusts_it_once_namespaces_is_gone`).
+pub fn unscoped(trust: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(trust.len());
+    for (i, line) in trust.split(|b| *b == b'\n').enumerate() {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        match std::str::from_utf8(line).ok().and_then(unscope) {
+            Some(kept) => out.extend_from_slice(kept.as_bytes()),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
+/// The line without its `namespaces` option; `None` where it has none or does not parse.
+fn unscope(line: &str) -> Option<String> {
+    let body = line.trim_start_matches(SPACE);
+    if body.is_empty() || body.starts_with('#') {
+        return None;
+    }
+    let rest = past_principals(body)?;
+    let options = options_token(rest).filter(|o| !is_key_type(o))?;
+    let is_ns = |o: &&str| {
+        o.split_once('=')
+            .is_some_and(|(n, _)| n.eq_ignore_ascii_case("namespaces"))
+    };
+    let kept: Vec<&str> = split_outside_quotes(options, ',')
+        .filter(|o| !is_ns(o))
+        .collect();
+    if split_outside_quotes(options, ',').count() == kept.len() {
+        return None;
+    }
+    let head = &line[..line.len() - rest.len()];
+    let tail = &rest[options.len()..];
+    Some(match kept.is_empty() {
+        true => format!("{head}{}", tail.trim_start_matches(SPACE)),
+        false => format!("{head}{}{tail}", kept.join(",")),
+    })
 }
 
 /// What follows the principals field; `None` for a line with nothing after it or an unmatched
@@ -182,86 +163,56 @@ mod tests {
         assert!(confine(b"dev@example.com ssh-ed25519 AAAA\n", "jtac-ci-root-v1").is_empty());
     }
 
-    /// A public key made once for this table, and the fingerprint ssh-keygen printed for it.
-    const BLOB: &str = "AAAAC3NzaC1lZDI1NTE5AAAAICY4X2GpUmjif0lWHDxjuU0T2mxHpactTWskXTnJCR/s";
-    const FP: &str = "SHA256:gs/N6zyKqpPPZszLv9ptIA0mMbVSUHRFLRd9sENyYpQ";
-
-    /// A key is confined only where the file holds it and every line for it names other
-    /// namespaces; a line with no option lets it sign where `confine` does not guard, and
-    /// any other key, a comment or a line with no key changes nothing.
+    /// Only the `namespaces` option leaves a line: other options, the comment, a CRLF ending,
+    /// comments, blank lines and lines that do not parse keep every byte.
     #[test]
-    fn a_key_is_confined_only_where_every_line_for_it_names_other_namespaces() {
-        let other = KEY.replace("ssh-ed25519 ", "");
-        let rows: [(&str, String, Namespace, bool); 11] = [
-            ("no line", String::new(), Namespace::Lever, false),
+    fn unscoped_takes_off_the_namespaces_option_and_keeps_every_other_byte() {
+        let rows: [(&str, &str, &str); 8] = [
+            ("plain line", "d ssh-ed25519 AAAA c", "d ssh-ed25519 AAAA c"),
             (
-                "plain line",
-                format!("d ssh-ed25519 {BLOB}"),
-                Namespace::Lever,
-                false,
+                "the only option",
+                "d namespaces=\"jtac-root-v1\" ssh-ed25519 AAAA c\r",
+                "d ssh-ed25519 AAAA c\r",
             ),
             (
-                "root only",
-                format!("d namespaces=\"jtac-root-v1\" ssh-ed25519 {BLOB}"),
-                Namespace::Lever,
-                true,
+                "among others, quoted commas",
+                "d valid-after=\"20260101\",namespaces=\"a,b\",cert-authority ssh-ed25519 AAAA",
+                "d valid-after=\"20260101\",cert-authority ssh-ed25519 AAAA",
             ),
             (
-                "names it",
-                format!("d namespaces=\"jtac-root-v1,jtac-lever-v1\" ssh-ed25519 {BLOB} c"),
-                Namespace::Lever,
-                false,
+                "given twice, any case",
+                "d NAMESPACES=\"a\",namespaces=\"b\" ssh-ed25519 AAAA",
+                "d ssh-ed25519 AAAA",
             ),
             (
-                "a second line names it",
-                format!(
-                    "d namespaces=\"jtac-root-v1\" ssh-ed25519 {BLOB}\ne namespaces=\"jtac-lever-v1\" ssh-ed25519 {BLOB}"
-                ),
-                Namespace::Lever,
-                false,
+                "quoted principals",
+                "\"a b\"\tnamespaces=\"x\"\tssh-ed25519 AAAA",
+                "\"a b\"\tssh-ed25519 AAAA",
             ),
             (
-                "a plain second line",
-                format!("d namespaces=\"jtac-root-v1\" ssh-ed25519 {BLOB}\ne ssh-ed25519 {BLOB}"),
-                Namespace::Lever,
-                false,
+                "a comment",
+                "# d namespaces=\"x\" ssh-ed25519 AAAA",
+                "# d namespaces=\"x\" ssh-ed25519 AAAA",
             ),
             (
-                "another key confined",
-                format!("d namespaces=\"jtac-root-v1\" ssh-ed25519 {other}"),
-                Namespace::Lever,
-                false,
+                "an open quote",
+                "d namespaces=\"x ssh-ed25519 AAAA",
+                "d namespaces=\"x ssh-ed25519 AAAA",
             ),
-            (
-                "a plain line, a guarded namespace",
-                format!("d ssh-ed25519 {BLOB}"),
-                Namespace::CiRoot,
-                true,
-            ),
-            (
-                "given twice",
-                format!("d namespaces=\"jtac-lever-v1\",namespaces=\"x\" ssh-ed25519 {BLOB}"),
-                Namespace::Lever,
-                true,
-            ),
-            (
-                "commented out",
-                format!("# d ssh-ed25519 {BLOB}"),
-                Namespace::Lever,
-                false,
-            ),
-            (
-                "no key",
-                "d namespaces=\"jtac-root-v1\" ssh-ed25519".to_owned(),
-                Namespace::Lever,
-                false,
-            ),
+            ("blank", "", ""),
         ];
-        for (name, trust, ns, want) in rows {
-            assert_eq!(confined(trust.as_bytes(), FP, ns), want, "{name}");
+        for (name, line, want) in rows {
+            let got = unscoped(format!("{line}\n{line}").as_bytes());
+            assert_eq!(
+                String::from_utf8(got).unwrap(),
+                format!("{want}\n{want}"),
+                "{name}"
+            );
         }
-        assert_eq!(of_key(BLOB).as_deref(), Some(FP));
-        assert_eq!(of_key("not base64!"), None);
+        assert_eq!(
+            unscoped(b"\xff namespaces=\"x\" k\n"),
+            b"\xff namespaces=\"x\" k\n"
+        );
     }
 
     #[test]

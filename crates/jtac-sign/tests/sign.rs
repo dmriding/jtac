@@ -198,6 +198,64 @@ fn a_valid_signature_from_a_key_the_trust_file_does_not_name_is_unknown() {
     }
 }
 
+/// Why a waiver's signer was refused is ssh-keygen's answer on the same file with every
+/// `namespaces` option taken off: patterns, negation, principals and validity are read by
+/// ssh-keygen, never by jtac.
+#[test]
+fn a_signer_is_confined_only_where_ssh_keygen_trusts_it_once_namespaces_is_gone() {
+    let k = Keys::new();
+    let id = k.id(KeyRef::File(k.path("key")));
+    let sig = sign(&id, Namespace::Lever, MSG).unwrap();
+    let dev = "dev@example.com";
+    let other = "other@example.com";
+    let rows: [(&str, Line, bool); 6] = [
+        (
+            "root only",
+            (dev, "key", r#"namespaces="jtac-root-v1""#),
+            true,
+        ),
+        (
+            "negated",
+            (dev, "key", r#"namespaces="jtac-*,!jtac-lever-v1""#),
+            true,
+        ),
+        (
+            "pattern, another principal",
+            (other, "key", r#"namespaces="jtac-*""#),
+            false,
+        ),
+        (
+            "root only, another principal",
+            (other, "key", r#"namespaces="jtac-root-v1""#),
+            false,
+        ),
+        (
+            "root only, expired",
+            (
+                dev,
+                "key",
+                r#"valid-before="20200101",namespaces="jtac-root-v1""#,
+            ),
+            false,
+        ),
+        (
+            "another key",
+            (dev, "other", r#"namespaces="jtac-root-v1""#),
+            false,
+        ),
+    ];
+    for (name, line, want) in rows {
+        let trust = k.trust(&[line]);
+        match check(&id, Some(&trust), Namespace::Lever, MSG, &sig) {
+            Verified::Unknown { confined, .. } => assert_eq!(confined, want, "{name}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    let plain = k.trust(&[(dev, "key", "")]);
+    let got = check(&id, Some(&plain), Namespace::Lever, MSG, &sig);
+    assert_eq!(kind(&got), "trusted");
+}
+
 /// Times in the trust file carry no zone; the tool runs in UTC so a verifier in any zone
 /// agrees.
 #[test]

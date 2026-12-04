@@ -86,7 +86,10 @@ pub fn judged(
                 ));
                 continue;
             }
-            _ if signers.is_none() => WaiverTrust::NoTrust,
+            _ if signers.is_none() => {
+                out.counted.push(lever);
+                continue;
+            }
             Verified::Trusted => WaiverTrust::Trusted,
             Verified::Unknown { confined, .. } => WaiverTrust::refused(confined),
         };

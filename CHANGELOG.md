@@ -43,7 +43,7 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   judges it one way. Waiver rows in `--json` gain `counted` and `withheld` (a code,
   `root-untrusted`, `after-uncovered`, `not-permitted` or `unknown-signer`, and the reason);
   `release` prints its waivers. Expired stored waivers are skipped before any signature
-  check. New dependency: `base64`, to read a signers line's key fingerprint.
+  check. A refusal of `.jtac/signers` names the commit it was read at, not HEAD.
 
 ## [0.2.37] - 2026-11-19
 

@@ -10,14 +10,12 @@ use jtac_core::GitOid;
 pub enum WaiverTrust {
     /// ssh-keygen named the key under its principal for `jtac-lever-v1` at the waiver's `ts`.
     Trusted,
-    /// The file holds the key, and no line for it lets it sign in `jtac-lever-v1`.
+    /// ssh-keygen trusts the signer once the file's `namespaces` options are taken off: its
+    /// line does not let it sign waivers.
     Confined,
     /// Anything else ssh-keygen refused: no line for the key under its principal valid at
     /// its `ts`, or no file.
     Unknown,
-    /// No trust in force: the local gate where the default branch holds no signers file or
-    /// the clone names none. The signer is not judged (decision 71).
-    NoTrust,
 }
 
 impl WaiverTrust {
@@ -87,8 +85,8 @@ impl Withheld {
                 u.count,
                 &u.first.hex()[..12]
             ),
-            Self::NotPermitted => "its signer's key is in signers only on lines whose \
-                                   `namespaces` option does not name jtac-lever-v1"
+            Self::NotPermitted => "signers names its signer, but the `namespaces` option on \
+                                   its line does not let it sign jtac-lever-v1"
                 .into(),
             Self::UnknownSigner => "its signer is not in signers".into(),
         }
@@ -104,7 +102,7 @@ pub fn waiver(f: &WaiverFact) -> Result<(), Withheld> {
     match f.signer {
         WaiverTrust::Confined => return Err(Withheld::NotPermitted),
         WaiverTrust::Unknown => return Err(Withheld::UnknownSigner),
-        WaiverTrust::Trusted | WaiverTrust::NoTrust => {}
+        WaiverTrust::Trusted => {}
     }
     match &f.after {
         Some(u) => Err(Withheld::AfterUncovered(u.clone())),
@@ -125,14 +123,13 @@ mod tests {
             signer,
             after: after.clone(),
         };
-        use WaiverTrust::{Confined, NoTrust, Trusted, Unknown};
-        let rows: [(&str, WaiverFact, Option<&str>); 9] = [
+        use WaiverTrust::{Confined, Trusted, Unknown};
+        let rows: [(&str, WaiverFact, Option<&str>); 7] = [
             (
                 "trusted root, trusted signer",
                 fact(true, Trusted, &None),
                 None,
             ),
-            ("no trust in force", fact(true, NoTrust, &None), None),
             (
                 "confined key",
                 fact(true, Confined, &None),
@@ -162,11 +159,6 @@ mod tests {
                 "signer before later",
                 fact(true, Unknown, &after),
                 Some("unknown-signer"),
-            ),
-            (
-                "no trust, later",
-                fact(true, NoTrust, &after),
-                Some("after-uncovered"),
             ),
         ];
         for (name, f, want) in rows {

@@ -12,7 +12,6 @@ publish.workspace = true
 
 [dependencies]
 jtac-core = { workspace = true }
-base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 
