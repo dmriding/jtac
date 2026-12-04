@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 pub use confine::{confine, unscoped};
 pub use identity::{Identity, identity, verifier};
-pub use key::{GitConfig, KeyRef, ResolveError, Resolved, resolve};
+pub use key::{GitConfig, KeyRef, ResolveError, Resolved, resolve, resolve_waiver};
 pub use namespace::Namespace;
 pub use sign::sign;
 pub use tool::Tool;
@@ -40,7 +40,7 @@ pub enum SignError {
     Failed {
         /// The command line.
         argv: Vec<String>,
-        /// The first line of stderr.
+        /// The last line of stderr, which says why.
         stderr: String,
     },
     /// A file could not be read or written.

@@ -63,7 +63,10 @@ pub fn release(a: &ReleaseArgs, cwd: &Path) -> Result<Printed, Refusal> {
     };
     // The key is resolved before the walk so a missing one costs nothing (`check` precedent).
     let signer = match (&a.push, &existing) {
-        (Some(_), None) => Some((identity::identity(&repo)?, identity::gate_ref()?)),
+        (Some(remote), None) => Some((
+            identity::identity(&repo, &attest::again(&a.tag, remote))?,
+            identity::gate_ref()?,
+        )),
         _ => None,
     };
     let range = vec![format!("{}..{}", from.commit.hex(), tag.head.commit.hex())];

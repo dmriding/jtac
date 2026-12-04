@@ -168,7 +168,7 @@ impl Job<'_> {
 pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let job = Job::resolve(a, cwd)?;
     let repo = &job.repo;
-    let identity = identity::identity(repo)?;
+    let identity = identity::identity(repo, "jtac check")?;
     let gate = identity::gate_ref()?;
     let store = Store::open(repo).map_err(Refusal::store)?;
     let trust = Signers::at(repo, &job.old, job.base_rev)?;

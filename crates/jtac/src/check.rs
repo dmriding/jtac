@@ -45,7 +45,10 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let signer = if a.preview {
         None
     } else {
-        Some((identity::identity(&repo)?, identity::gate_ref()?))
+        Some((
+            identity::identity(&repo, "jtac check")?,
+            identity::gate_ref()?,
+        ))
     };
     let store = Store::open(&repo).map_err(Refusal::store)?;
     let existing = store.root(&head.commit).map_err(Refusal::store)?;

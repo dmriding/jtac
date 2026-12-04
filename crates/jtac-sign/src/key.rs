@@ -1,5 +1,6 @@
 //! Which key signs, from git's own settings (DESIGN.md section 11.7, decision 32): a
-//! dedicated `jtac.signingkey`, else the commit-signing key when git signs with SSH. Pure.
+//! dedicated `jtac.signingkey`, else the commit-signing key when git signs with SSH; a waiver
+//! takes `jtac.waivekey` first (decision 72). Pure.
 
 use std::path::PathBuf;
 
@@ -8,6 +9,8 @@ use std::path::PathBuf;
 pub struct GitConfig {
     /// `jtac.signingkey`.
     pub jtac_signingkey: Option<String>,
+    /// `jtac.waivekey`.
+    pub jtac_waivekey: Option<String>,
     /// `user.signingkey`.
     pub user_signingkey: Option<String>,
     /// `gpg.format`.
@@ -23,7 +26,8 @@ pub struct GitConfig {
 pub enum KeyRef {
     /// A private key file, or a public key file whose private half is in the agent.
     File(PathBuf),
-    /// A public key line, after `key::` or bare from `ssh-`; the private half is in the agent.
+    /// A public key line, after `key::` or bare from `ssh-`, or a public file's text
+    /// (`Identity::agent_only`); the private half is in the agent.
     Literal(String),
 }
 
@@ -47,6 +51,8 @@ pub struct Resolved {
     pub principal: String,
     /// The ssh-keygen binary: `gpg.ssh.program`, else the name on PATH.
     pub program: PathBuf,
+    /// The git config entry that named the key, for a refusal to name.
+    pub from: &'static str,
 }
 
 /// Why no identity could be resolved. The CLI names `jtac init` for either.
@@ -60,21 +66,35 @@ pub enum ResolveError {
     NoPrincipal,
 }
 
-/// Decide the identity from the config. An empty value counts as unset.
+/// Decide the identity a root signs with. An empty value counts as unset.
 pub fn resolve(cfg: &GitConfig) -> Result<Resolved, ResolveError> {
-    fn set(v: &Option<String>) -> Option<&str> {
-        v.as_deref().filter(|s| !s.is_empty())
-    }
     let git_ssh = set(&cfg.gpg_format) == Some("ssh");
-    let key = set(&cfg.jtac_signingkey)
-        .or_else(|| set(&cfg.user_signingkey).filter(|_| git_ssh))
+    let (key, from) = (set(&cfg.jtac_signingkey).map(|k| (k, "jtac.signingkey")))
+        .or_else(|| (set(&cfg.user_signingkey).filter(|_| git_ssh)).map(|k| (k, "user.signingkey")))
         .ok_or(ResolveError::NoKey)?;
+    named(cfg, key, from)
+}
+
+/// Decide the identity a waiver signs with: `jtac.waivekey`, else the root's.
+pub fn resolve_waiver(cfg: &GitConfig) -> Result<Resolved, ResolveError> {
+    match set(&cfg.jtac_waivekey) {
+        Some(key) => named(cfg, key, "jtac.waivekey"),
+        None => resolve(cfg),
+    }
+}
+
+fn named(cfg: &GitConfig, key: &str, from: &'static str) -> Result<Resolved, ResolveError> {
     let principal = set(&cfg.user_email).ok_or(ResolveError::NoPrincipal)?;
     Ok(Resolved {
         key: KeyRef::parse(key),
         principal: principal.to_owned(),
         program: program(set(&cfg.gpg_ssh_program)),
+        from,
     })
+}
+
+fn set(v: &Option<String>) -> Option<&str> {
+    v.as_deref().filter(|s| !s.is_empty())
 }
 
 /// `gpg.ssh.program` when set, else the name on PATH.
@@ -94,6 +114,7 @@ mod tests {
         let opt = |s: &str| (!s.is_empty()).then(|| s.to_owned());
         GitConfig {
             jtac_signingkey: opt(jtac),
+            jtac_waivekey: None,
             user_signingkey: opt(user),
             gpg_format: opt(format),
             gpg_ssh_program: opt(program),
@@ -151,6 +172,58 @@ mod tests {
         for (c, want) in rows {
             assert_eq!(resolve(&c).map(|r| r.key), want, "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_waiver_takes_the_waivekey_first_then_the_roots_key_and_says_which() {
+        let with = |waive: &str, c: GitConfig| GitConfig {
+            jtac_waivekey: (!waive.is_empty()).then(|| waive.to_owned()),
+            ..c
+        };
+        let file = |p: &str| KeyRef::File(PathBuf::from(p));
+        let rows = [
+            (
+                with(
+                    "/k/override.pub",
+                    cfg("/k/jtac", "", "", "", "dev@example.com"),
+                ),
+                Ok((file("/k/override.pub"), "jtac.waivekey")),
+            ),
+            (
+                with("", cfg("/k/jtac", "", "", "", "dev@example.com")),
+                Ok((file("/k/jtac"), "jtac.signingkey")),
+            ),
+            (
+                with("", cfg("", "/k/git", "ssh", "", "dev@example.com")),
+                Ok((file("/k/git"), "user.signingkey")),
+            ),
+            (
+                with(
+                    "key::sk-ssh-ed25519@openssh.com AAAA",
+                    cfg("", "", "", "", "dev@example.com"),
+                ),
+                Ok((
+                    KeyRef::Literal("sk-ssh-ed25519@openssh.com AAAA".into()),
+                    "jtac.waivekey",
+                )),
+            ),
+            (
+                with("", cfg("", "", "", "", "dev@example.com")),
+                Err(ResolveError::NoKey),
+            ),
+            (
+                with("/k/override.pub", cfg("", "", "", "", "")),
+                Err(ResolveError::NoPrincipal),
+            ),
+        ];
+        for (c, want) in rows {
+            assert_eq!(resolve_waiver(&c).map(|r| (r.key, r.from)), want, "{c:?}");
+        }
+        let roots = with(
+            "/k/override.pub",
+            cfg("/k/jtac", "", "", "", "dev@example.com"),
+        );
+        assert_eq!(resolve(&roots).unwrap().key, file("/k/jtac"));
     }
 
     #[test]

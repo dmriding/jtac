@@ -256,6 +256,23 @@ Trusted keys are the allowed-signers lines in `.jtac/signers` at HEAD, so a
 repository declares who may sign for it and the declaration is reviewed like
 any other change.
 
+**Signer roles.** A line's `namespaces` option says what its key may sign. With
+none it signs roots and waivers; `namespaces="jtac-root-v1"` signs roots only,
+so a waiver from that key is withheld at every gate with the reason; a line
+that names `jtac-lever-v1` may waive. `jtac check` and `jtac status` judge a
+waiver under the default branch's file, so a branch cannot widen its own key.
+To keep overrides on a key an agent's session cannot use, confine the key that
+signs roots and name an override key for `jtac waive` alone:
+
+```sh
+git config jtac.waivekey ~/.ssh/id_override.pub
+```
+
+The name alone locks nothing: a key file the session can read signs without
+asking. The lock is a hardware key that asks for a touch, or a key added with
+`ssh-add -c` whose private file the session cannot read. `jtac waive` keeps a waiver whatever key signs it, and says on stderr when
+`check` will not apply it. `DESIGN.md` section 15.3 has the rule.
+
 **What a v0.1 root proves.** That a holder of the signing key ran this gate
 binary with this policy on this tree and recorded these results. It does not
 prove the results are true; the CI gate narrows that gap by re-running the

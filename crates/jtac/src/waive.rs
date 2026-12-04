@@ -1,19 +1,26 @@
-//! `jtac waive` (DESIGN.md section 11.6): one signed lever node, scoped to a commit or to a
-//! rule under a path with an expiry, kept locally until a verdict applies it. Under an agent
-//! session the node records the marker and the command says so; it never refuses for it.
+//! `jtac waive` (DESIGN.md sections 11.6 and 15.3): one signed lever node, scoped to a commit
+//! or to a rule under a path with an expiry, kept locally until a verdict applies it. It signs
+//! with `jtac.waivekey`, else the root's key, and refuses no key: under an agent session the
+//! node records the marker, and where the default branch's `.jtac/signers` does not let the
+//! key waive, a note says what `check` will do.
 
 use std::fmt::Write;
 use std::path::Path;
 
+use jtac_checks::git::quoted;
 use jtac_core::{
-    Action, Body, Gate, GitOid, LeverBody, Node, Scope, Sha256Digest, Signer, Ts, clean_prefix,
+    Action, Body, Gate, GitOid, LeverBody, Node, Scope, Sha256Digest, SignedLever, Signer, Ts,
+    clean_prefix,
 };
+use jtac_gate::Withheld;
 use jtac_policy::policy_hash;
 use jtac_sign::{Namespace, sign};
 use jtac_store::Store;
 use serde::Serialize;
 
 use crate::cli::WaiveArgs;
+use crate::lever::{InForce, Judged};
+use crate::output::WithheldOut;
 use crate::refuse::Refusal;
 use crate::{Printed, agent, identity, policy, repo};
 
@@ -36,6 +43,10 @@ pub struct WaiveOut {
     pub signer: Signer,
     /// The agent-session marker it was written under, when one was set.
     pub agent: Option<String>,
+    /// Whether `check` would count it now, under the default branch's `.jtac/signers`.
+    pub counted: bool,
+    /// Why not, when it would not.
+    pub withheld: Option<WithheldOut>,
     /// Verbatim.
     pub reason: String,
 }
@@ -95,7 +106,14 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
         _ => return Err(Refusal::waive_scope()),
     };
     let loaded = policy::load(&repo, &head)?;
-    let id = identity::identity(&repo)?;
+    let again = again(a);
+    let id = identity::waiver(&repo, &again)?;
+    let id = match id.hardware {
+        true => (id.agent_only())
+            .map_err(|e| Refusal::sign(&e, id.from, &again))?
+            .ok_or_else(|| Refusal::waive_token_file(&id, &again))?,
+        false => id,
+    };
     let marker = agent::here();
     let node = Node {
         tree,
@@ -110,9 +128,21 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
             agent: marker.map(str::to_owned),
         }),
     };
+    let trust = InForce::read(&repo, &mut Vec::new())?;
     let bytes = node.canonical_bytes().map_err(Refusal::internal)?;
-    let sig = sign(&id, Namespace::Lever, &bytes).map_err(|e| Refusal::sign(&e))?;
-    let lever = store.put_lever(&node, &sig).map_err(Refusal::store)?;
+    let sig =
+        sign(&id, Namespace::Lever, &bytes).map_err(|e| Refusal::sign(&e, id.from, &again))?;
+    let signed = SignedLever { node, sig };
+    let withheld = match trust.judge(&signed)? {
+        Judged::Counted => None,
+        Judged::Withheld(why) => Some(why),
+        Judged::Invalid(what) => {
+            return Err(Refusal::internal(format!(
+                "the waiver it signed does not verify: {what}"
+            )));
+        }
+    };
+    let lever = (store.put_lever(&signed.node, &signed.sig)).map_err(Refusal::store)?;
     let out = WaiveOut {
         v: 1,
         command: "waive",
@@ -122,6 +152,11 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
         expires,
         signer: id.signer,
         agent: marker.map(str::to_owned),
+        counted: withheld.is_none(),
+        withheld: withheld.as_ref().map(|w| WithheldOut {
+            code: w.code().to_owned(),
+            why: w.why(),
+        }),
         reason: a.reason.clone(),
     };
     let text = if a.json {
@@ -129,9 +164,34 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
     } else {
         render(&out)
     };
+    let path = store.lever_path(&lever);
+    let shown = trust.shown.as_deref().unwrap_or_default();
+    let notes: Vec<String> = (marker.map(|m| under_agent(m, &path)).into_iter())
+        .chain(withheld.map(|w| not_counted(&w, shown, &path, &again)))
+        .collect();
     let mut printed = Printed::verdict(text, true);
-    printed.note = marker.map(|m| under_agent(m, &store.lever_path(&lever)));
+    printed.note = (!notes.is_empty()).then(|| notes.concat());
     Ok(printed)
+}
+
+/// This `jtac waive`, quoted to run again.
+fn again(a: &WaiveArgs) -> String {
+    let mut words = vec!["jtac waive".to_owned()];
+    words.extend(a.rev.as_deref().map(|r| quoted(r, "<rev>")));
+    words.extend(a.ci.then(|| "--ci".to_owned()));
+    for (flag, value) in [
+        ("--rule", &a.rule),
+        ("--path", &a.path),
+        ("--expires", &a.expires),
+    ] {
+        words.extend(
+            value
+                .as_deref()
+                .map(|v| format!("{flag} {}", quoted(v, "<value>"))),
+        );
+    }
+    words.push(format!("--reason {}", quoted(&a.reason, "<text>")));
+    words.join(" ")
 }
 
 /// `now` plus `--expires`; `None` unless it is `Nd` with N in 1..=30.
@@ -147,7 +207,7 @@ fn expiry(now: Ts, given: Option<&str>) -> Option<Result<Ts, Refusal>> {
 
 fn render(o: &WaiveOut) -> String {
     let mut s = String::new();
-    let (what, next) = match &o.scope {
+    let (what, mut next) = match &o.scope {
         Scope::Commit { commit, gate: None } => (
             format!("commit {}", commit.hex()),
             format!(
@@ -186,6 +246,12 @@ fn render(o: &WaiveOut) -> String {
             let _ = writeln!(s, "  expires none (covers one commit)");
         }
     }
+    if let Some(w) = &o.withheld {
+        let _ = writeln!(s, "  counts  no, at `check` and CI ({}: {})", w.code, w.why);
+        next = "sign it with a key the default branch's `.jtac/signers` names for \
+                jtac-lever-v1; the note below says how"
+            .to_owned();
+    }
     if let Some(m) = &o.agent {
         let _ = writeln!(
             s,
@@ -200,6 +266,53 @@ fn short(commit: &GitOid) -> String {
     commit.hex()[..12].to_owned()
 }
 
+/// The stderr note for a waiver the default branch's file does not let its key sign; three
+/// parts, and it decides nothing (decision 72).
+fn not_counted(why: &Withheld, shown: &str, lever: &Path, again: &str) -> String {
+    format!(
+        "jtac: this waiver is kept, but `check` and the CI gate will not apply it ({}): {}, \
+         under the `.jtac/signers` of {shown}.\n\
+         A waiver counts only where the default branch names its key for `jtac-lever-v1`, so a \
+         key a session can use signs evidence and not overrides (DESIGN.md section 15.3). This \
+         is a note, not a refusal: the waiver stays as a record.\n\
+         If a person holding an override key meant it, remove this one and sign it again with \
+         that key: `rm {}`, then `git config jtac.waivekey <that key's .pub file>`, then \
+         `{again}`. Adding this key to `.jtac/signers` on this branch does not clear it: the \
+         gate reads the file on {shown}.\n",
+        why.code(),
+        why.why(),
+        quoted(&lever.to_string_lossy(), "FILE"),
+    )
+}
+
+impl Refusal {
+    /// The key `waive` would sign with is a hardware key named by a file without `.pub`.
+    fn waive_token_file(id: &jtac_sign::Identity, again: &str) -> Self {
+        let path = match &id.key {
+            jtac_sign::KeyRef::File(p) => p.to_string_lossy().into_owned(),
+            jtac_sign::KeyRef::Literal(l) => l.clone(),
+        };
+        let file = quoted(&path, "<key file>");
+        crate::init::ask(
+            format!(
+                "`{}` names {file}, a hardware key's file that is not its `.pub`; `jtac waive` \
+                 signs with a hardware key only through the agent.",
+                id.from
+            ),
+            "From its file ssh-keygen asks for the touch on the stderr jtac captures, so the \
+             holder sees a wait with no word, and reads a PIN from the stdin that carries the \
+             waiver (DESIGN.md section 15.3, decision 73).",
+            format!(
+                "Run `ssh-add {file}`, then name its public half: `git config {from} {}` where \
+                 that file exists, else `git config {from} 'key::<its line from ssh-add -L>'`; \
+                 then `{again}`.",
+                quoted(&format!("{path}.pub"), "<key file>.pub"),
+                from = id.from,
+            ),
+        )
+    }
+}
+
 /// The stderr note: what the marker means and how a person withdraws the waiver before a
 /// verdict applies it. Three parts, as a refusal has, since a model may be the reader.
 fn under_agent(marker: &str, sig: &Path) -> String {
@@ -209,6 +322,6 @@ fn under_agent(marker: &str, sig: &Path) -> String {
          flagged by `status`, `check`, the push hook, `verify` and `audit`, not forbidden: one \
          account runs the person and the agent, so a lock here would be theatre.\n\
          If no person asked for it, withdraw it before a verdict applies it: `rm {}`.\n",
-        jtac_checks::git::quoted(&sig.to_string_lossy(), "FILE")
+        quoted(&sig.to_string_lossy(), "FILE")
     )
 }

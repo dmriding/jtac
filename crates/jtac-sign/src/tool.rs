@@ -63,7 +63,7 @@ impl Tool {
         if !out.status.success() {
             return Err(SignError::Failed {
                 argv: self.argv(args),
-                stderr: failure(&out),
+                stderr: said(&out),
             });
         }
         Ok(out.stdout)
@@ -82,6 +82,18 @@ pub(crate) fn failure(out: &Output) -> String {
     match first_line(&out.stderr) {
         s if s.is_empty() => format!("no output, {}", out.status),
         s => s,
+    }
+}
+
+/// What a failed `ok` run said last: `-Y sign` opens with a progress line and ends with why
+/// it failed, a token or an agent refusing among the causes.
+fn said(out: &Output) -> String {
+    match String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+    {
+        Some(s) => s.to_owned(),
+        None => format!("no output, {}", out.status),
     }
 }
 
@@ -124,5 +136,18 @@ mod tests {
         };
         assert_eq!(what(&silent), "no output, exit status: 3");
         assert_eq!(what(&blank), "real");
+    }
+
+    /// `-Y sign` opens with a progress line; the reason a token or an agent refused is last.
+    #[test]
+    fn a_failure_reports_its_last_line_not_the_progress_line_before_it() {
+        let progress: [&OsStr; 2] = [
+            "-c".as_ref(),
+            "printf 'Signing data on standard input\\nwhy it failed\\n\\n' >&2; exit 255".as_ref(),
+        ];
+        match Tool::new("sh").ok(&progress, b"").unwrap_err() {
+            SignError::Failed { stderr, .. } => assert_eq!(stderr, "why it failed"),
+            other => panic!("{other}"),
+        }
     }
 }

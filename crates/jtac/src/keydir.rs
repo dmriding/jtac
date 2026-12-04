@@ -74,7 +74,7 @@ pub fn plan(repo: &Path) -> Result<Key, Refusal> {
                 path,
             })
         }
-        Err(e) => Err(Refusal::no_identity(&e)),
+        Err(e) => Err(Refusal::no_identity(&e, "jtac init")),
     }
 }
 
@@ -97,7 +97,7 @@ pub fn create(
         jtac_signingkey: Some(value.clone()),
         ..git_config(repo)?
     };
-    let r = resolved(repo, &cfg).map_err(|e| Refusal::no_identity(&e))?;
+    let r = resolved(repo, &cfg).map_err(|e| Refusal::no_identity(&e, "jtac init"))?;
     let id = jtac_sign::identity(r).map_err(|e| Refusal::init_key_file(path, &e))?;
     jtac_sign::sign(&id, jtac_sign::Namespace::Root, b"jtac init probe")
         .map_err(|e| Refusal::init_key_file(path, &e))?;

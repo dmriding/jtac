@@ -22,4 +22,5 @@ libc = "0.2.190"
 workspace = true
 
 [dev-dependencies]
+jtac-testkit = { workspace = true }
 tempfile = "3.27.0"
