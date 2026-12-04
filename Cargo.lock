@@ -18,6 +18,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -299,8 +305,9 @@ dependencies = [
 
 [[package]]
 name = "jtac"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
+ "base64",
  "clap",
  "jiff",
  "jtac-checks",
@@ -318,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-checks"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "jtac-core",
  "jtac-policy",
@@ -332,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-core"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "hex",
  "jiff",
@@ -345,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-gate"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "jtac-core",
  "shuck-ast",
@@ -354,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-policy"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "globset",
  "jtac-core",
@@ -365,18 +372,20 @@ dependencies = [
 
 [[package]]
 name = "jtac-sign"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
+ "base64",
  "jtac-core",
  "jtac-testkit",
  "libc",
+ "sha2",
  "tempfile",
  "thiserror",
 ]
 
 [[package]]
 name = "jtac-store"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "jtac-checks",
  "jtac-core",
@@ -389,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-testkit"
-version = "0.2.45"
+version = "0.2.46"
 dependencies = [
  "tempfile",
 ]

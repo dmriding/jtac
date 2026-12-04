@@ -45,7 +45,7 @@ pub use root::{
 };
 pub use schema::{NodeVersion, RootVersion, V1};
 pub use select::{Branch, ReadCheck, Reading, Selected, select};
-pub use signer::Signer;
+pub use signer::{Presence, Signer};
 pub use time::{Ts, TsError};
 pub use verdict::{CheckSpec, Facts, Reason, Verdict, gate};
 pub use waiver::{

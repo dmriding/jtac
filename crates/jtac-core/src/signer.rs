@@ -13,6 +13,20 @@ pub struct Signer {
     pub fingerprint: String,
 }
 
+/// What a verified signature says of a person at a hardware token (DESIGN.md section 15.3,
+/// decision 73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presence {
+    /// ssh-keygen named a key that is not a token's.
+    NoToken,
+    /// The token set the user-presence flag.
+    Touched,
+    /// The token signed with nobody at it: a key made with `no-touch-required`.
+    Untouched,
+    /// A token's signature whose flags this gate does not read.
+    Unread,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -270,8 +270,11 @@ git config jtac.waivekey ~/.ssh/id_override.pub
 
 The name alone locks nothing: a key file the session can read signs without
 asking. The lock is a hardware key that asks for a touch, or a key added with
-`ssh-add -c` whose private file the session cannot read. `jtac waive` keeps a waiver whatever key signs it, and says on stderr when
-`check` will not apply it. `DESIGN.md` section 15.3 has the rule.
+`ssh-add -c` whose private file the session cannot read. A hardware key's
+waiver counts only where its signature carries the token's user-presence flag,
+so a key made with `no-touch-required` waives nothing, and readers print
+`(touched)` beside one that does. `jtac waive` keeps a waiver whatever key signs
+it, and says on stderr when `check` will not apply it. `DESIGN.md` section 15.3 has the rule.
 
 **What a v0.1 root proves.** That a holder of the signing key ran this gate
 binary with this policy on this tree and recorded these results. It does not

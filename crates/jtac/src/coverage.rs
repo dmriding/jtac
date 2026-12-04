@@ -165,7 +165,7 @@ fn counted(
     };
     let (Some(ci), Namespace::CiRoot) = (ci, ns) else {
         return Ok(match verify(Trust::None)? {
-            Verified::Trusted | Verified::Unknown { .. } => Some(root),
+            Verified::Trusted { .. } | Verified::Unknown { .. } => Some(root),
             Verified::Invalid { what } => {
                 not(format!("its signature does not hold: {what}"));
                 None
@@ -179,7 +179,7 @@ fn counted(
     }
     for s in &signers {
         match verify(s.as_sign())? {
-            Verified::Trusted => return Ok(Some(root)),
+            Verified::Trusted { .. } => return Ok(Some(root)),
             Verified::Unknown { .. } => {}
             Verified::Invalid { what } => {
                 not(format!("its signature does not hold: {what}"));

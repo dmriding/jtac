@@ -1,15 +1,17 @@
 //! Whether a reader counts one waiver (DESIGN.md section 15.3, decisions 70 to 74): the one
 //! judgement `check`, `status`, `ci`, the merge job, `verify`, `audit` and `release` call,
 //! each with the facts it gathered under its own trust file. ssh-keygen decided whether the
-//! signer is trusted; this picks the one reason a waiver is withheld.
+//! signer is trusted and jtac read a token's flags; this picks the one reason a waiver is
+//! withheld.
 
-use jtac_core::GitOid;
+use jtac_core::{GitOid, Presence};
 
 /// What the reader's trust file says of a waiver's signer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaiverTrust {
-    /// ssh-keygen named the key under its principal for `jtac-lever-v1` at the waiver's `ts`.
-    Trusted,
+    /// ssh-keygen named the key under its principal for `jtac-lever-v1` at the waiver's
+    /// `ts`, with what its signature says of a person at a token.
+    Trusted(Presence),
     /// ssh-keygen trusts the signer once the file's `namespaces` options are taken off: its
     /// line does not let it sign waivers.
     Confined,
@@ -50,8 +52,7 @@ pub struct WaiverFact {
     pub after: Option<Uncovered>,
 }
 
-/// Why a reader withheld a waiver. `code` is stable output; M24 adds `no-presence` and
-/// `flags-unread`.
+/// Why a reader withheld a waiver. `code` is stable output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Withheld {
     /// The root carrying it is not trusted by this reader's file.
@@ -62,6 +63,10 @@ pub enum Withheld {
     NotPermitted,
     /// Anything else the file does not trust the signer for.
     UnknownSigner,
+    /// A hardware key signed it without the user-presence flag.
+    NoPresence,
+    /// A hardware key's signature whose flags this gate does not read.
+    FlagsUnread,
 }
 
 impl Withheld {
@@ -72,6 +77,8 @@ impl Withheld {
             Self::AfterUncovered(_) => "after-uncovered",
             Self::NotPermitted => "not-permitted",
             Self::UnknownSigner => "unknown-signer",
+            Self::NoPresence => "no-presence",
+            Self::FlagsUnread => "flags-unread",
         }
     }
 
@@ -89,12 +96,18 @@ impl Withheld {
                                    its line does not let it sign jtac-lever-v1"
                 .into(),
             Self::UnknownSigner => "its signer is not in signers".into(),
+            Self::NoPresence => "its signer's hardware key signed it with nobody at the token: \
+                                 the signature lacks the user-presence flag"
+                .into(),
+            Self::FlagsUnread => "its signer's key is a hardware token's, and its signature is \
+                                  not one whose flags jtac reads"
+                .into(),
         }
     }
 }
 
 /// Counted, or withheld for the first reason in this order: the root, the signer, the
-/// commits after it.
+/// token's flag, the commits after it.
 pub fn waiver(f: &WaiverFact) -> Result<(), Withheld> {
     if !f.root_trusted {
         return Err(Withheld::RootUntrusted);
@@ -102,7 +115,9 @@ pub fn waiver(f: &WaiverFact) -> Result<(), Withheld> {
     match f.signer {
         WaiverTrust::Confined => return Err(Withheld::NotPermitted),
         WaiverTrust::Unknown => return Err(Withheld::UnknownSigner),
-        WaiverTrust::Trusted => {}
+        WaiverTrust::Trusted(Presence::Untouched) => return Err(Withheld::NoPresence),
+        WaiverTrust::Trusted(Presence::Unread) => return Err(Withheld::FlagsUnread),
+        WaiverTrust::Trusted(Presence::NoToken | Presence::Touched) => {}
     }
     match &f.after {
         Some(u) => Err(Withheld::AfterUncovered(u.clone())),
@@ -123,11 +138,12 @@ mod tests {
             signer,
             after: after.clone(),
         };
-        use WaiverTrust::{Confined, Trusted, Unknown};
+        use WaiverTrust::{Confined, Unknown};
+        let trusted = WaiverTrust::Trusted(Presence::NoToken);
         let rows: [(&str, WaiverFact, Option<&str>); 7] = [
             (
                 "trusted root, trusted signer",
-                fact(true, Trusted, &None),
+                fact(true, trusted, &None),
                 None,
             ),
             (
@@ -142,12 +158,12 @@ mod tests {
             ),
             (
                 "later commits",
-                fact(true, Trusted, &after),
+                fact(true, trusted, &after),
                 Some("after-uncovered"),
             ),
             (
                 "untrusted root",
-                fact(false, Trusted, &None),
+                fact(false, trusted, &None),
                 Some("root-untrusted"),
             ),
             (
@@ -168,6 +184,52 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_tokens_flag_is_judged_after_the_root_and_signer_and_before_later_commits() {
+        let first: GitOid = format!("sha1:{:040x}", 7).parse().unwrap();
+        let after = Some(Uncovered { count: 2, first });
+        let fact = |root_trusted, presence, after: &Option<Uncovered>| WaiverFact {
+            root_trusted,
+            signer: WaiverTrust::Trusted(presence),
+            after: after.clone(),
+        };
+        use Presence::{NoToken, Touched, Unread, Untouched};
+        let rows = [
+            ("no token", fact(true, NoToken, &None), None),
+            ("touched", fact(true, Touched, &None), None),
+            (
+                "untouched",
+                fact(true, Untouched, &None),
+                Some("no-presence"),
+            ),
+            ("unread", fact(true, Unread, &None), Some("flags-unread")),
+            (
+                "root first",
+                fact(false, Untouched, &None),
+                Some("root-untrusted"),
+            ),
+            (
+                "flag before later",
+                fact(true, Unread, &after),
+                Some("flags-unread"),
+            ),
+            (
+                "touched, later",
+                fact(true, Touched, &after),
+                Some("after-uncovered"),
+            ),
+        ];
+        for (name, f, want) in rows {
+            assert_eq!(
+                waiver(&f).err().as_ref().map(Withheld::code),
+                want,
+                "{name}"
+            );
+        }
+        assert!(Withheld::NoPresence.why().contains("user-presence flag"));
+        assert!(Withheld::FlagsUnread.why().contains("hardware token"));
     }
 
     #[test]

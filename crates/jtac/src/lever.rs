@@ -150,7 +150,7 @@ impl InForce {
         let signer = match verified {
             Verified::Invalid { what } => return Ok(Judged::Invalid(what)),
             _ if self.signers.is_none() => return Ok(Judged::Counted),
-            Verified::Trusted => WaiverTrust::Trusted,
+            Verified::Trusted { presence } => WaiverTrust::Trusted(presence),
             Verified::Unknown { confined, .. } => WaiverTrust::refused(confined),
         };
         let fact = WaiverFact {

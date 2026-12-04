@@ -144,11 +144,12 @@ mod tests {
     use crate::audit::Trust;
     use crate::audit::tests::{dev, merge, oid, unknown};
     use crate::waiver::WaiverTrust;
+    use jtac_core::Presence;
 
     fn waived(r: RootFact) -> RootFact {
         RootFact {
             ci_waiver: true,
-            waiver_trust: vec![WaiverTrust::Trusted],
+            waiver_trust: vec![WaiverTrust::Trusted(Presence::NoToken)],
             ..r
         }
     }
@@ -291,7 +292,10 @@ mod tests {
                 "a trusted CI waiver beside a waiver an unknown key signed declares nothing off",
                 5,
                 vec![RootFact {
-                    waiver_trust: vec![WaiverTrust::Trusted, WaiverTrust::Unknown],
+                    waiver_trust: vec![
+                        WaiverTrust::Trusted(Presence::NoToken),
+                        WaiverTrust::Unknown,
+                    ],
                     ..waived(dev(5, 50, &[5]))
                 }],
                 vec![],

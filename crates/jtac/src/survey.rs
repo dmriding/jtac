@@ -345,7 +345,7 @@ impl Survey {
                     out.push(WaiverRow {
                         commit: fact.commit,
                         waiver,
-                        trust: trust_name(*trust == WaiverTrust::Trusted),
+                        trust: trust_name(matches!(trust, WaiverTrust::Trusted(_))),
                     });
                 }
             }
@@ -355,7 +355,7 @@ impl Survey {
 
     /// Valid roots whose signer, or any of whose waivers' signers, no trust file names.
     pub fn unknown_signers(&self) -> u64 {
-        let unknown = |t: &WaiverTrust| *t != WaiverTrust::Trusted;
+        let unknown = |t: &WaiverTrust| !matches!(t, WaiverTrust::Trusted(_));
         self.ledger
             .roots
             .iter()
