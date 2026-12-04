@@ -68,7 +68,7 @@ fn second_block(sig: &str) -> String {
 
 #[test]
 fn a_hardware_keys_waiver_gets_one_answer_at_check_status_ci_verify_and_audit() {
-    let text = std::fs::read_to_string(FIXTURE).expect("run scripts/sk-fixtures.sh");
+    let text = std::fs::read_to_string(FIXTURE).expect("run tests/fixtures/presence.sh");
     let fixture: Value = serde_json::from_str(&text).unwrap();
     let signers = fixture["signers"].as_str().unwrap();
     let lever = |name: &str| -> SignedLever {

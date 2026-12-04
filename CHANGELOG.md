@@ -62,7 +62,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   judges a waiver withholds one without the flag as `no-presence`, and one whose flags it
   cannot read as `flags-unread`: a signature type other than the two, text after the END
   line, or a certificate. Waiver rows in `--json` gain `touched`, and text rows print
-  `(touched)` beside the signer. Test signatures come from OpenSSH's test authenticator
+  `(touched)` beside the signer. `jtac waive`'s note names the rule and the key to sign
+  with for each reason. Test signatures come from OpenSSH's test authenticator
   through `crates/jtac/tests/fixtures/presence.sh`.
 
 ## [0.2.37] - 2026-11-19
