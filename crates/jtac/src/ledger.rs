@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use jtac_core::{Body, Covers, GitOid, Root, RootVersion, Sha256Digest, State};
-use jtac_gate::{PolicyKind, RecordFact, RootFact, Trust};
+use jtac_gate::{PolicyKind, RecordFact, RootFact, Trust, WaiverTrust};
 use jtac_sign::{Namespace, Tool, Verified};
 use jtac_store::{Store, StoredRoot};
 
@@ -309,7 +309,7 @@ impl Judge<'_> {
     fn waivers(
         &mut self,
         root: &jtac_core::Root,
-        trust: &mut Vec<Trust>,
+        trust: &mut Vec<WaiverTrust>,
     ) -> Result<Option<String>, Refusal> {
         for (index, lever) in root.levers.iter().enumerate() {
             let Body::Lever(body) = &lever.node.body else {
@@ -327,8 +327,8 @@ impl Judge<'_> {
             )
             .map_err(|e| self.signers.refusal(self.command, &e))?;
             trust.push(match verified {
-                Verified::Trusted => Trust::Trusted,
-                Verified::Unknown { why } => Trust::Unknown { why },
+                Verified::Trusted => WaiverTrust::Trusted,
+                Verified::Unknown { confined, .. } => WaiverTrust::refused(confined),
                 Verified::Invalid { what } => {
                     return Ok(Some(format!(
                         "its waiver {index}'s signature does not hold: {what}"
@@ -429,7 +429,7 @@ impl Judge<'_> {
         .map_err(|e| self.signers.refusal(self.command, &e))?;
         fact.trust = match verified {
             Verified::Trusted => Trust::Trusted,
-            Verified::Unknown { why } => Trust::Unknown { why },
+            Verified::Unknown { why, .. } => Trust::Unknown { why },
             Verified::Invalid { what } => {
                 return invalid(fact, format!("its signature does not hold: {what}"));
             }

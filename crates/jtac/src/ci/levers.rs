@@ -1,17 +1,18 @@
 //! The waivers CI's verdict is offered (DESIGN.md section 15): the levers of the chain above
 //! the merge base, HEAD's own root or its nearest first-parent covered ancestor's and each
-//! root's `parents` from there. A lever is offered when its signature holds, base trusts its
-//! signer and the root that carries it, and, for a commit waiver on an earlier commit, every
-//! commit after that one is covered by a root base trusts: the signer approved that push, not
-//! what was pushed around the hook after it. Anything else is named and offered nowhere; an
-//! invalid root offers nothing.
+//! root's `parents` from there. A lever is offered when the one judgement counts it
+//! (`jtac_gate::waiver`): its signature holds, base trusts the root that carries it and its
+//! signer for `jtac-lever-v1`, and, for a commit waiver on an earlier commit, every commit
+//! after that one is covered by a root base trusts: the signer approved that push, not what
+//! was pushed around the hook after it. Anything else is named with its reason and offered
+//! nowhere; an invalid root offers nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use jtac_checks::git::git;
 use jtac_core::{Body, GitOid, Scope, SignedLever};
-use jtac_gate::{PolicyKind, RootFact, Trust};
+use jtac_gate::{PolicyKind, RootFact, Trust, Uncovered, WaiverFact};
 use jtac_sign::Tool;
 use jtac_store::Store;
 
@@ -52,7 +53,7 @@ pub struct Withheld {
     /// The lever.
     pub lever: SignedLever,
     /// Why it is not offered.
-    pub why: String,
+    pub withheld: jtac_gate::Withheld,
 }
 
 /// Judge the roots over `base..head`, HEAD alone when it is parentless and its own base, and
@@ -117,19 +118,17 @@ pub fn gather(
         };
         let fact = &ledger.roots[i];
         for (lever, trust) in stored.root.levers.iter().zip(&fact.waiver_trust) {
-            let why = if fact.trust != Trust::Trusted {
-                Some("the root carrying it is signed by a key not in signers".to_owned())
-            } else if *trust != Trust::Trusted {
-                Some("its signer is not in signers".to_owned())
-            } else {
-                unjudged_after(repo, format, head, &in_range, &judged, lever)?
+            let gathered = WaiverFact {
+                root_trusted: fact.trust == Trust::Trusted,
+                signer: *trust,
+                after: unjudged_after(repo, format, head, &in_range, &judged, lever)?,
             };
-            match why {
-                None => trusted.push(lever.clone()),
-                Some(why) => withheld.push(Withheld {
+            match jtac_gate::waiver(&gathered) {
+                Ok(()) => trusted.push(lever.clone()),
+                Err(why) => withheld.push(Withheld {
                     commit: fact.commit,
                     lever: lever.clone(),
-                    why,
+                    withheld: why,
                 }),
             }
         }
@@ -204,7 +203,7 @@ fn unjudged_after(
     in_range: &BTreeSet<GitOid>,
     judged: &BTreeSet<GitOid>,
     lever: &SignedLever,
-) -> Result<Option<String>, Refusal> {
+) -> Result<Option<Uncovered>, Refusal> {
     let Body::Lever(body) = &lever.node.body else {
         return Ok(None);
     };
@@ -219,12 +218,9 @@ fn unjudged_after(
         .iter()
         .filter(|c| in_range.contains(c) && !judged.contains(c))
         .collect();
-    Ok(unjudged.first().map(|first| {
-        format!(
-            "{} commits after the one it names are not covered by a root base trusts, {} among them",
-            unjudged.len(),
-            &first.hex()[..12]
-        )
+    Ok(unjudged.first().map(|first| Uncovered {
+        count: unjudged.len(),
+        first: **first,
     }))
 }
 

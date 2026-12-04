@@ -143,11 +143,12 @@ mod tests {
     use super::*;
     use crate::audit::Trust;
     use crate::audit::tests::{dev, merge, oid, unknown};
+    use crate::waiver::WaiverTrust;
 
     fn waived(r: RootFact) -> RootFact {
         RootFact {
             ci_waiver: true,
-            waiver_trust: vec![Trust::Trusted],
+            waiver_trust: vec![WaiverTrust::Trusted],
             ..r
         }
     }
@@ -290,7 +291,7 @@ mod tests {
                 "a trusted CI waiver beside a waiver an unknown key signed declares nothing off",
                 5,
                 vec![RootFact {
-                    waiver_trust: vec![Trust::Trusted, unknown()],
+                    waiver_trust: vec![WaiverTrust::Trusted, WaiverTrust::Unknown],
                     ..waived(dev(5, 50, &[5]))
                 }],
                 vec![],
@@ -358,7 +359,7 @@ mod tests {
                 "a CI waiver under an unknown key outranks no failure record",
                 5,
                 vec![RootFact {
-                    waiver_trust: vec![unknown()],
+                    waiver_trust: vec![WaiverTrust::Unknown],
                     ..waived(dev(5, 50, &[5]))
                 }],
                 vec![record(5, &[5])],

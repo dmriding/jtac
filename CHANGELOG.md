@@ -34,6 +34,16 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   the required `test-windows` job.
 - (0.2.43) Design: signer roles, `DESIGN.md` section 15.3 and decisions 70 to 74. No code
   changes.
+- (0.2.44) Signer roles, first half (M23a): `jtac check` and `jtac status` judge a stored
+  waiver's signer with the `.jtac/signers` of the commit `origin/HEAD` names, and withhold a
+  waiver whose key that file does not let sign in `jtac-lever-v1`. A withheld waiver is
+  printed with its reason and carried in no root; where its finding blocks, `check` fails.
+  With no such file, or no `origin/HEAD`, waivers apply as before, with a note. Every reader
+  that judges a waiver, `ci`, the merge job, `verify`, `audit` and `release` among them,
+  judges it one way. Waiver rows in `--json` gain `counted` and `withheld` (a code,
+  `root-untrusted`, `after-uncovered`, `not-permitted` or `unknown-signer`, and the reason);
+  `release` prints its waivers. Expired stored waivers are skipped before any signature
+  check. A refusal of `.jtac/signers` names the commit it was read at, not HEAD.
 
 ## [0.2.37] - 2026-11-19
 

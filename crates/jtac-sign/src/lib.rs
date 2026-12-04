@@ -16,7 +16,7 @@ mod verify;
 
 use std::path::PathBuf;
 
-pub use confine::confine;
+pub use confine::{confine, unscoped};
 pub use identity::{Identity, identity, verifier};
 pub use key::{GitConfig, KeyRef, ResolveError, Resolved, resolve};
 pub use namespace::Namespace;

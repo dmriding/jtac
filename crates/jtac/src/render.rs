@@ -45,8 +45,9 @@ pub fn text(o: &Output) -> String {
     for note in &o.notes {
         let _ = writeln!(s, "  note    {note}");
     }
-    for w in &o.waivers {
-        let _ = writeln!(s, "  waiver  {}", w.line());
+    for w in o.waivers.iter().chain(&o.withheld_waivers) {
+        let not = w.not_applied().map_or(String::new(), |n| format!("{n}: "));
+        let _ = writeln!(s, "  waiver  {not}{}", w.line());
     }
     for (i, r) in o.reasons.iter().enumerate() {
         let _ = writeln!(s, "  {}. {}", i + 1, r.what);

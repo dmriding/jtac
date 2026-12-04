@@ -48,4 +48,6 @@ pub use select::{Branch, ReadCheck, Reading, Selected, select};
 pub use signer::Signer;
 pub use time::{Ts, TsError};
 pub use verdict::{CheckSpec, Facts, Reason, Verdict, gate};
-pub use waiver::{MAX_WAIVER_SECS, OutOfScope, Waivable, clean_prefix, covers_finding, scope_at};
+pub use waiver::{
+    MAX_WAIVER_SECS, OutOfScope, Waivable, clean_prefix, covers_finding, expired, scope_at,
+};

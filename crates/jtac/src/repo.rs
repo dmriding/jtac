@@ -353,6 +353,16 @@ pub fn landed(repo: &Path, head: &Head) -> Result<Option<Landed>, RepoError> {
     Ok(found.map(|commit| Landed { commit, shown }))
 }
 
+/// The commit `refs/remotes/origin/HEAD` names and its short name, as `origin_default` reads
+/// it: the tip whose `.jtac/signers` the local gate judges a stored waiver's signer with
+/// (DESIGN.md section 15.3, decision 71).
+pub fn default_tip(repo: &Path, format: &str) -> Result<Option<(Head, String)>, RepoError> {
+    let Some((full, shown)) = origin_default(repo)? else {
+        return Ok(None);
+    };
+    Ok(Some((peel(repo, format, &full)?, shown)))
+}
+
 /// The branch `refs/remotes/origin/HEAD` names, full and short, when that exact ref is in
 /// this clone: the one read of origin's default branch. A symref left pointing at a branch
 /// the remote renamed is no name, never a git failure; `show-ref --verify` matches the ref

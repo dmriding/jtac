@@ -10,6 +10,7 @@ use jtac_gate::{Decision, Refuse};
 use jtac_store::Store;
 use serde::Serialize;
 
+use crate::check::WAIVERS_LOST;
 use crate::output::WaiverOut;
 use crate::refuse::Refusal;
 use crate::{Printed, chain, coverage, repo, state, update};
@@ -35,6 +36,9 @@ pub struct StatusOut {
     pub unpushed: Vec<Unpushed>,
     /// Stored waivers a `jtac check` on HEAD now would apply.
     pub waivers: Vec<WaiverOut>,
+    /// Stored waivers in scope at HEAD that `check` would withhold, with why (DESIGN.md
+    /// section 15.3).
+    pub withheld_waivers: Vec<WaiverOut>,
     /// The last verdict, when a check has run in this clone.
     pub last: Option<Last>,
     /// What could not be read, such as a `state.json` another version wrote.
@@ -129,11 +133,16 @@ pub fn status(cwd: &Path, json: bool) -> Result<Printed, Refusal> {
     };
     let now = Ts::from_timestamp(jiff::Timestamp::now()).map_err(Refusal::internal)?;
     let mut notes = g.tip.notes;
-    let waivers = crate::lever::offered(&repo, &store, &mut notes)?
-        .iter()
+    let stored = crate::lever::judged(&repo, &store, now, &mut notes)?;
+    if stored.unnamed {
+        let unnamed = repo::unnamed(&repo).map_err(|e| Refusal::repository(&e))?;
+        notes.extend(unnamed.map(|u| crate::check::default_note(&u, WAIVERS_LOST)));
+    }
+    let waivers = (stored.counted.iter())
         .filter(|l| scope_at(&l.node, &head.commit, Waivable::Tip, now).is_ok())
         .filter_map(WaiverOut::of)
         .collect();
+    let withheld_waivers = stored.shown(&head.commit, now);
     let last = match state::read(&store) {
         Ok(last) => last.map(|o| Last {
             commit: o.commit,
@@ -156,6 +165,7 @@ pub fn status(cwd: &Path, json: bool) -> Result<Printed, Refusal> {
         upstream: upstream.map(|u| u.trim_start_matches("refs/remotes/").to_owned()),
         unpushed,
         waivers,
+        withheld_waivers,
         last,
         notes,
         refused: match &decision {
@@ -233,8 +243,9 @@ fn render(o: &StatusOut) -> String {
             let _ = writeln!(s, "  upstream none: unpushed commits are not counted");
         }
     }
-    for w in &o.waivers {
-        let _ = writeln!(s, "  waiver  {}", w.line());
+    for w in o.waivers.iter().chain(&o.withheld_waivers) {
+        let not = w.not_applied().map_or(String::new(), |n| format!("{n}: "));
+        let _ = writeln!(s, "  waiver  {not}{}", w.line());
     }
     for note in &o.notes {
         let _ = writeln!(s, "  note    {note}");

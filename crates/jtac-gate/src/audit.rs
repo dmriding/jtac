@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use jtac_core::{GitOid, Sha256Digest, Signer, State};
 
 use crate::cigate::{Ci, CiIndex, RecordFact};
+use crate::waiver::{WaiverFact, WaiverTrust, waiver};
 
 /// The `.jtac/policy.toml` of one tree, as far as coverage asks (DESIGN.md section 15.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,9 +59,9 @@ pub struct RootFact {
     pub signer: Option<Signer>,
     /// Whether the trust file names the signer.
     pub trust: Trust,
-    /// One per `levers` entry, in order: whether the trust file names the waiver's signer.
+    /// One per `levers` entry, in order: what the trust file says of the waiver's signer.
     /// A waiver whose signature does not hold made the root invalid instead.
-    pub waiver_trust: Vec<Trust>,
+    pub waiver_trust: Vec<WaiverTrust>,
     /// `policy.version`.
     pub policy_version: u32,
     /// `gate.version`.
@@ -72,9 +73,15 @@ pub struct RootFact {
 }
 
 impl RootFact {
-    /// Trusted whole: the trust in force names the signer and every waiver's signer.
+    /// Trusted whole: the trust in force names the signer, and the one judgement counts
+    /// every waiver it carries.
     pub fn whole(&self) -> bool {
-        self.trust == Trust::Trusted && self.waiver_trust.iter().all(|t| *t == Trust::Trusted)
+        let fact = |signer: &WaiverTrust| WaiverFact {
+            root_trusted: true,
+            signer: *signer,
+            after: None,
+        };
+        self.trust == Trust::Trusted && self.waiver_trust.iter().all(|t| waiver(&fact(t)).is_ok())
     }
 }
 
@@ -502,7 +509,7 @@ pub(crate) mod tests {
                 commit(2, 20),
                 vec![
                     RootFact {
-                        waiver_trust: vec![unknown()],
+                        waiver_trust: vec![WaiverTrust::Unknown],
                         ..dev(2, 20, &[2])
                     },
                     dev(3, 30, &[2, 3]),

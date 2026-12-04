@@ -578,18 +578,36 @@ impl Refusal {
         )
     }
 
-    /// `.jtac/signers` at HEAD is not a readable trust file.
-    pub fn trust(what: &str) -> Self {
+    /// `.jtac/signers` in the tree of `commit`, `shown` as the command named it, is not a
+    /// readable trust file.
+    pub fn trust(shown: &str, commit: &str, what: &str) -> Self {
+        let shown = quoted(shown, "<rev>");
         Self::new(
-            format!("`{TRUST_PATH}` at HEAD is {what}."),
-            "Verification reads the trust file from HEAD's tree, never the work tree, so a link \
-             or an edit there cannot change who is trusted; a file that cannot be read must \
-             not read as empty trust.",
+            format!("`{TRUST_PATH}` at {shown} is {what}."),
+            "Trust is read from a commit's tree, never the work tree, so a link or an edit \
+             there cannot change who is trusted; a file that cannot be read must not read as \
+             empty trust.",
             format!(
-                "Commit a plain `{TRUST_PATH}` under {TRUST_CAP} bytes, or run `jtac verify \
-                 --signers FILE` with a file of your own."
+                "Run `git show {commit}:{TRUST_PATH}` to see what is there; the branch it came \
+                 from takes a plain file under {TRUST_CAP} bytes in its place, and a jtac \
+                 command that takes `--signers FILE` reads a file of your own instead."
             ),
         )
+    }
+
+    /// `.jtac/signers` at `shown` is object `id`, which a partial clone does not hold: the
+    /// fetch, naming the commit it was read at.
+    pub fn trust_missing(shown: &str, id: &str) -> Self {
+        let (shown, path) = (quoted(shown, "<rev>"), TRUST_PATH.to_owned());
+        Self {
+            what: format!(
+                "`{TRUST_PATH}` at {shown} is object {id}, which this clone does not hold."
+            ),
+            ..Self::repository(&RepoError::Missing {
+                path,
+                id: id.to_owned(),
+            })
+        }
     }
 
     /// `jtac release` on a name that is not a tag (DESIGN.md section 16.3).
@@ -833,7 +851,8 @@ mod tests {
                 },
             ),
             Refusal::no_upstream(),
-            Refusal::trust("not a regular file"),
+            Refusal::trust("origin/main", "0123456789ab", "not a regular file"),
+            Refusal::trust_missing("origin/main", "abc123"),
             Refusal::from_self("HEAD\nnegotiation: forged", "main"),
             Refusal::from_base("main", "abc", "x\nnegotiation: forged"),
             Refusal::from_unrelated("abc", "def\nnegotiation: forged"),
@@ -852,6 +871,24 @@ mod tests {
         assert!(Refusal::repository(&spawn).how.contains("PATH"));
         let link = RepoError::NotAFile { path: "x".into() };
         assert!(Refusal::repository(&link).how.contains("`x`"));
+        let at = Refusal::trust_missing("origin/main", "abc123");
+        assert!(at.what.contains("at origin/main") && at.how.contains("git fetch origin abc123"));
+        let old = Refusal::trust("the old tip 0123456789ab", "0123456789ab", "x");
+        assert!(
+            old.what.contains("the old tip 0123456789ab' is x"),
+            "{}",
+            old.what
+        );
+        assert!(
+            old.how.contains("`git show 0123456789ab:.jtac/signers`"),
+            "{}",
+            old.how
+        );
+        assert!(
+            Refusal::trust("a\nb", "0123", "x")
+                .what
+                .contains("at <rev> is x")
+        );
         let shallow = RepoError::Shallow { what: "x".into() };
         assert!(Refusal::repository(&shallow).how.contains("--unshallow"));
         let (path, id) = ("x".to_owned(), "abc123".to_owned());

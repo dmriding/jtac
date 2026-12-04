@@ -56,6 +56,58 @@ fn names(line: &str, ns: &str) -> bool {
     list.split(',').any(|named| named == ns)
 }
 
+/// `trust` with the `namespaces` option taken off every line and every other byte kept: the
+/// file ssh-keygen judges again after it refused a signer, so the option, and nothing jtac
+/// reads into a line, is what tells `not-permitted` from `unknown-signer` (DESIGN.md
+/// section 15.3). Principals, patterns and validity stay ssh-keygen's to read
+/// (`a_signer_is_confined_only_where_ssh_keygen_trusts_it_once_namespaces_is_gone`).
+pub fn unscoped(trust: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(trust.len());
+    for (i, line) in trust.split(|b| *b == b'\n').enumerate() {
+        if i > 0 {
+            out.push(b'\n');
+        }
+        match unscope(line) {
+            Some(kept) => out.extend_from_slice(&kept),
+            None => out.extend_from_slice(line),
+        }
+    }
+    out
+}
+
+/// The line without its `namespaces` option; `None` where it has none or does not parse.
+/// Every separator is ASCII, so the line is parsed with each other byte standing for one
+/// character and cut on its raw bytes: no decoding of jtac's reaches ssh-keygen.
+fn unscope(raw: &[u8]) -> Option<Vec<u8>> {
+    let line: String = (raw.iter())
+        .map(|&b| if b.is_ascii() { char::from(b) } else { '~' })
+        .collect();
+    let body = line.trim_start_matches(SPACE);
+    if body.is_empty() || body.starts_with('#') {
+        return None;
+    }
+    let rest = past_principals(body)?;
+    let options = options_token(rest).filter(|o| !is_key_type(o))?;
+    let start = line.len() - rest.len();
+    let (mut at, mut kept, mut cut) = (start, Vec::new(), false);
+    for opt in split_outside_quotes(options, ',') {
+        match opt.split_once('=') {
+            Some((name, _)) if name.eq_ignore_ascii_case("namespaces") => cut = true,
+            _ => kept.push(&raw[at..at + opt.len()]),
+        }
+        at += opt.len() + 1;
+    }
+    let tail = &rest[options.len()..];
+    let tail = match kept.is_empty() {
+        true => tail.trim_start_matches(SPACE),
+        false => tail,
+    };
+    let mut out = raw[..start].to_vec();
+    out.extend(kept.join(&b','));
+    out.extend_from_slice(&raw[line.len() - tail.len()..]);
+    cut.then_some(out)
+}
+
 /// What follows the principals field; `None` for a line with nothing after it or an unmatched
 /// quote, which ssh-keygen rejects.
 fn past_principals(line: &str) -> Option<&str> {
@@ -83,12 +135,15 @@ fn options_token(rest: &str) -> Option<&str> {
     (!quoted).then_some(rest)
 }
 
+/// `\"` is an escape inside or outside quotes, as in `options_token` and ssh-keygen's
+/// `opt_dequote`, which takes no other.
 fn split_outside_quotes(s: &str, sep: char) -> impl Iterator<Item = &str> {
-    let mut quoted = false;
+    let (mut quoted, mut prev) = (false, '\0');
     s.split(move |c: char| {
-        if c == '"' {
+        if c == '"' && prev != '\\' {
             quoted = !quoted;
         }
+        prev = c;
         c == sep && !quoted
     })
 }
@@ -116,6 +171,72 @@ mod tests {
             format!("ci@example.com namespaces=\"jtac-ci-root-v1\" {KEY}\r\n")
         );
         assert!(confine(b"dev@example.com ssh-ed25519 AAAA\n", "jtac-ci-root-v1").is_empty());
+    }
+
+    /// Only the `namespaces` option leaves a line: other options, the comment, a CRLF ending,
+    /// comments, blank lines and lines that do not parse keep every byte.
+    #[test]
+    fn unscoped_takes_off_the_namespaces_option_and_keeps_every_other_byte() {
+        let rows: [(&str, &str, &str); 9] = [
+            ("plain line", "d ssh-ed25519 AAAA c", "d ssh-ed25519 AAAA c"),
+            (
+                "the only option",
+                "d namespaces=\"jtac-root-v1\" ssh-ed25519 AAAA c\r",
+                "d ssh-ed25519 AAAA c\r",
+            ),
+            (
+                "among others, quoted commas",
+                "d valid-after=\"20260101\",namespaces=\"a,b\",cert-authority ssh-ed25519 AAAA",
+                "d valid-after=\"20260101\",cert-authority ssh-ed25519 AAAA",
+            ),
+            (
+                "given twice, any case",
+                "d NAMESPACES=\"a\",namespaces=\"b\" ssh-ed25519 AAAA",
+                "d ssh-ed25519 AAAA",
+            ),
+            (
+                "quoted principals",
+                "\"a b\"\tnamespaces=\"x\"\tssh-ed25519 AAAA",
+                "\"a b\"\tssh-ed25519 AAAA",
+            ),
+            (
+                "a comment",
+                "# d namespaces=\"x\" ssh-ed25519 AAAA",
+                "# d namespaces=\"x\" ssh-ed25519 AAAA",
+            ),
+            (
+                "an open quote",
+                "d namespaces=\"x ssh-ed25519 AAAA",
+                "d namespaces=\"x ssh-ed25519 AAAA",
+            ),
+            ("blank", "", ""),
+            (
+                "an escaped quote in the list",
+                "d namespaces=\"a,b\\\"c\",valid-before=\"20200101\" ssh-ed25519 AAAA",
+                "d valid-before=\"20200101\" ssh-ed25519 AAAA",
+            ),
+        ];
+        for (name, line, want) in rows {
+            let got = unscoped(format!("{line}\n{line}").as_bytes());
+            assert_eq!(
+                String::from_utf8(got).unwrap(),
+                format!("{want}\n{want}"),
+                "{name}"
+            );
+        }
+        let raw: [(&[u8], &[u8]); 2] = [
+            (
+                b"d namespaces=\"x\" ssh-ed25519 AAAA caf\xe9\n",
+                b"d ssh-ed25519 AAAA caf\xe9\n",
+            ),
+            (
+                b"caf\xc3* namespaces=\"\xe9\",cert-authority ssh-ed25519 AAAA",
+                b"caf\xc3* cert-authority ssh-ed25519 AAAA",
+            ),
+        ];
+        for (line, want) in raw {
+            assert_eq!(unscoped(line), want, "{}", String::from_utf8_lossy(line));
+        }
     }
 
     #[test]

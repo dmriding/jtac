@@ -632,6 +632,8 @@ fn a_finding_covered_only_by_an_untrusted_waiver_fails_naming_the_waiver() {
     let u = &v["withheld_waivers"][0];
     assert_eq!(u["commit"], format!("sha1:{one}"));
     assert_eq!(u["why"], "its signer is not in signers");
+    assert_eq!(u["counted"], false);
+    assert_eq!(u["withheld"]["code"], "unknown-signer");
     assert_eq!(u["principal"], "other@example.com");
     assert_eq!(u["scope"]["commit"], format!("sha1:{one}"));
     assert!(
@@ -646,7 +648,7 @@ fn a_finding_covered_only_by_an_untrusted_waiver_fails_naming_the_waiver() {
     let ran = jtac(&p.repo, &["ci", "--base", "main"]);
     assert!(
         ran.stdout
-            .contains("  waiver  not applied (its signer is not in signers): "),
+            .contains("  waiver  not applied (unknown-signer: its signer is not in signers): "),
         "{}",
         ran.stdout
     );

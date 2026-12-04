@@ -105,7 +105,7 @@ pub fn replay(a: &ReplayArgs, cwd: &Path) -> Result<Printed, Refusal> {
     notes.extend(beside(&store, space, &target.commit));
     let signature = match verified {
         Verified::Trusted => "trusted",
-        Verified::Unknown { why } => {
+        Verified::Unknown { why, .. } => {
             notes.push(format!("the signer is unknown: {why}"));
             "unknown"
         }

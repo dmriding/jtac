@@ -7,7 +7,7 @@ use std::process::Output;
 
 use jtac_core::{Signer, Ts};
 
-use crate::confine::confine;
+use crate::confine::{confine, unscoped};
 use crate::fingerprint::printed;
 use crate::tool::{failure, first_line};
 use crate::{Namespace, SignError, Tool};
@@ -24,6 +24,10 @@ pub enum Verified {
     Unknown {
         /// No trust file, or what ssh-keygen said when it refused.
         why: String,
+        /// ssh-keygen trusts the signer in the same file with every `namespaces` option
+        /// taken off (`confine::unscoped`): the option is what refused it. Read only to say
+        /// why, and only in a namespace `confine` does not guard.
+        confined: bool,
     },
     /// The signature does not hold for these bytes, this namespace, or this signer.
     Invalid {
@@ -82,6 +86,7 @@ pub fn verify(
     let Some(trust) = trust else {
         return Ok(Verified::Unknown {
             why: "no trust file".into(),
+            confined: false,
         });
     };
     let confined_why = |why: String| Verified::Unknown {
@@ -90,36 +95,43 @@ pub fn verify(
             ns.confined().unwrap_or("this document"),
             ns.as_str()
         ),
+        confined: false,
     };
     if confined.as_deref().is_some_and(<[u8]>::is_empty) {
         return Ok(confined_why("no signers line names the namespace".into()));
     }
     let time = format!("verify-time={}", verify_time(at));
-    let args: [&OsStr; 12] = [
-        "-Y".as_ref(),
-        "verify".as_ref(),
-        "-f".as_ref(),
-        trust.as_os_str(),
-        "-I".as_ref(),
-        signer.principal.as_ref(),
-        "-n".as_ref(),
-        ns.as_str().as_ref(),
-        "-s".as_ref(),
-        sig_file.as_os_str(),
-        "-O".as_ref(),
-        time.as_ref(),
-    ];
-    let out = tool.run(&args, msg)?;
+    let run = |file: &Path| {
+        let args: [&OsStr; 12] = [
+            "-Y".as_ref(),
+            "verify".as_ref(),
+            "-f".as_ref(),
+            file.as_os_str(),
+            "-I".as_ref(),
+            signer.principal.as_ref(),
+            "-n".as_ref(),
+            ns.as_str().as_ref(),
+            "-s".as_ref(),
+            sig_file.as_os_str(),
+            "-O".as_ref(),
+            time.as_ref(),
+        ];
+        tool.run(&args, msg)
+    };
+    let out = run(&trust)?;
     if out.status.success() {
         return Ok(Verified::Trusted);
     }
     let why = Some(first_line(&out.stderr))
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| "not in the trust file".to_owned());
-    Ok(match confined {
-        Some(_) => confined_why(why),
-        None => Verified::Unknown { why },
-    })
+    if confined.is_some() {
+        return Ok(confined_why(why));
+    }
+    let bytes = read.unwrap_or_default();
+    let open = unscoped(&bytes);
+    let confined = open != bytes && run(&temp("jtac-trust-", &open)?)?.status.success();
+    Ok(Verified::Unknown { why, confined })
 }
 
 /// `ts` as ssh-keygen spells an instant, `YYYYMMDDHHMMSS`, read as UTC because the tool runs

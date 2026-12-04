@@ -5,6 +5,7 @@ use jtac_core::{
     Body, Gate, GitOid, ObservedCheck, Outcome, Scope, Severity, Sha256Digest, SignedLever, State,
     Ts,
 };
+use jtac_gate::Withheld;
 use serde::{Deserialize, Serialize};
 
 use crate::judge::Judged;
@@ -60,6 +61,10 @@ pub struct Output {
     /// The waivers the verdict applied; absent in a `state.json` an earlier version wrote.
     #[serde(default)]
     pub waivers: Vec<WaiverOut>,
+    /// Stored waivers in scope that `check` withheld, each with its reason (DESIGN.md
+    /// section 15.3); absent when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withheld_waivers: Vec<WaiverOut>,
     /// Lines the change added; absent when the rules did not run.
     pub added_lines: Option<u64>,
     /// Tiers the change is in; absent when the rules did not run.
@@ -96,6 +101,26 @@ pub struct WaiverOut {
     pub expires: Option<Ts>,
     /// The agent-session marker it was written under, when one was set.
     pub agent: Option<String>,
+    /// Whether the reader that printed it counted it (DESIGN.md section 15.3).
+    #[serde(default = "counted")]
+    pub counted: bool,
+    /// Why not, when it did not.
+    #[serde(default)]
+    pub withheld: Option<WithheldOut>,
+}
+
+/// An earlier version's `state.json` listed applied waivers alone.
+fn counted() -> bool {
+    true
+}
+
+/// A reader's reason for withholding a waiver.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithheldOut {
+    /// Stable: `root-untrusted`, `after-uncovered`, `not-permitted`, `unknown-signer`.
+    pub code: String,
+    /// In words.
+    pub why: String,
 }
 
 impl WaiverOut {
@@ -111,7 +136,32 @@ impl WaiverOut {
             reason: b.reason.clone(),
             expires: b.expires,
             agent: b.agent.clone(),
+            counted: true,
+            withheld: None,
         })
+    }
+
+    /// [`WaiverOut::of`] as the one judgement left it.
+    pub fn judged(l: &SignedLever, judged: Result<(), &Withheld>) -> Option<Self> {
+        let withheld = judged.err().map(|w| WithheldOut {
+            code: w.code().to_owned(),
+            why: w.why(),
+        });
+        Some(Self {
+            counted: withheld.is_none(),
+            withheld,
+            ..Self::of(l)?
+        })
+    }
+
+    /// `not applied (<code>: <why>)` for a withheld waiver; `None` for a counted one.
+    pub fn not_applied(&self) -> Option<String> {
+        let w = self.withheld.as_ref()?;
+        Some(format!(
+            "not applied ({}: {})",
+            plain(&w.code),
+            plain(&w.why)
+        ))
     }
 
     /// One line: scope, signer, marker, reason, every word through [`plain`].
@@ -243,6 +293,7 @@ pub fn output(p: &Judged, notes: Vec<String>, preview: bool, root: Option<Sha256
         observed,
         unread: p.unread.clone(),
         waivers,
+        withheld_waivers: Vec::new(),
         added_lines: p.report.as_ref().map(|r| r.added_lines),
         tiers: p.report.as_ref().map(|r| r.tiers.iter().cloned().collect()),
     }
@@ -264,6 +315,8 @@ mod tests {
             reason: "r\tr".into(),
             expires: None,
             agent: Some("M\x7f".into()),
+            counted: true,
+            withheld: None,
         };
         let line = w.line();
         assert!(!line.chars().any(char::is_control), "{line:?}");
