@@ -51,7 +51,7 @@ runs:
     - name: jtac binary
       shell: bash
       env:
-        VERSION: v0.2.42
+        VERSION: v0.2.43
         BINARY: ${{ inputs.binary }}
       run: |
         set -euo pipefail

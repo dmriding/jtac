@@ -32,6 +32,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   debug binary that signs.
 - (0.2.42) CI: the Windows test run is split over four runners with `cargo nextest`, behind
   the required `test-windows` job.
+- (0.2.43) Design: signer roles, `DESIGN.md` section 15.3 and decisions 70 to 73. No code
+  changes.
 
 ## [0.2.37] - 2026-11-19
 
