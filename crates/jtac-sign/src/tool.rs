@@ -63,7 +63,7 @@ impl Tool {
         if !out.status.success() {
             return Err(SignError::Failed {
                 argv: self.argv(args),
-                stderr: failure(&out),
+                stderr: said(&out),
             });
         }
         Ok(out.stdout)
@@ -82,6 +82,18 @@ pub(crate) fn failure(out: &Output) -> String {
     match first_line(&out.stderr) {
         s if s.is_empty() => format!("no output, {}", out.status),
         s => s,
+    }
+}
+
+/// What a failed `ok` run said last: `-Y sign` opens with a progress line and ends with why
+/// it failed, a token or an agent refusing among the causes.
+fn said(out: &Output) -> String {
+    match String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rfind(|l| !l.trim().is_empty())
+    {
+        Some(s) => s.to_owned(),
+        None => format!("no output, {}", out.status),
     }
 }
 
@@ -111,7 +123,7 @@ mod tests {
     /// Windows OpenSSH dies before its logger is up when `ProgramData` is unset, so a failure
     /// with nothing on stderr must still say what happened.
     #[test]
-    fn a_silent_failure_reports_the_exit_status_and_blank_lines_are_skipped() {
+    fn a_failure_reports_its_last_line_or_the_exit_status_and_blank_lines_are_skipped() {
         let sh = Tool::new("sh");
         let silent: [&OsStr; 2] = ["-c".as_ref(), "exit 3".as_ref()];
         let blank: [&OsStr; 2] = [
@@ -122,7 +134,12 @@ mod tests {
             SignError::Failed { stderr, .. } => stderr,
             other => panic!("{other}"),
         };
+        let progress: [&OsStr; 2] = [
+            "-c".as_ref(),
+            "printf 'Signing data on standard input\\nwhy it failed\\n\\n' >&2; exit 255".as_ref(),
+        ];
         assert_eq!(what(&silent), "no output, exit status: 3");
         assert_eq!(what(&blank), "real");
+        assert_eq!(what(&progress), "why it failed");
     }
 }

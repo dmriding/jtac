@@ -344,14 +344,20 @@ fn waive_ci_on_a_merge_from_before_the_narrowing_reads_the_narrowing() {
 }
 
 /// A hardware key signs a waiver through the agent alone: named by its handle, `waive`
-/// refuses and names `ssh-add`; named by its `.pub` with the handle beside it and the agent
-/// empty (the test kit passes no `SSH_AUTH_SOCK`), signing fails without reaching the handle.
-/// Neither keeps a waiver.
+/// refuses and names `ssh-add`; named by its `.pub` with a usable handle beside it and the
+/// agent empty (the test kit passes no `SSH_AUTH_SOCK`), ssh-keygen is given the temp copy,
+/// never that `.pub`, so the handle is out of its reach. Neither keeps a waiver.
 #[test]
 fn waive_signs_with_a_hardware_key_only_through_the_agent_and_names_ssh_add() {
     let t = team(confined);
     let handle = t.repo.path().join(".git").join("token");
     std::fs::write(&handle, TOKEN).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(&handle, private).unwrap();
+    }
     std::fs::write(handle.with_extension("pub"), format!("{TOKEN_PUB}\n")).unwrap();
     t.remove_test();
     let rows = [
@@ -368,6 +374,8 @@ fn waive_signs_with_a_hardware_key_only_through_the_agent_and_names_ssh_add() {
             ".pub",
             &[
                 "cannot sign",
+                "-f ",
+                "jtac-key-",
                 "`git config jtac.waivekey`",
                 "`ssh-add <key>`",
             ],
@@ -384,6 +392,7 @@ fn waive_signs_with_a_hardware_key_only_through_the_agent_and_names_ssh_add() {
         for part in parts {
             assert!(stderr.contains(part), "{suffix:?} {part:?}: {stderr}");
         }
+        assert!(!stderr.contains("token.pub -n"), "{suffix:?}: {stderr}");
     }
     let (_, s) = json(&t.repo, &["status", "--json"]);
     assert_eq!(s["withheld_waivers"], serde_json::json!([]), "{s}");

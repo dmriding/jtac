@@ -40,7 +40,7 @@ pub enum SignError {
     Failed {
         /// The command line.
         argv: Vec<String>,
-        /// The first line of stderr.
+        /// The last line of stderr, which says why.
         stderr: String,
     },
     /// A file could not be read or written.
