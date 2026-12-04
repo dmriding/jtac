@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use jtac_core::Signer;
 
-use crate::fingerprint::listed;
+use crate::fingerprint::{listed, token};
 use crate::key::{KeyRef, Resolved};
 use crate::{SignError, Tool};
 
@@ -19,6 +19,12 @@ pub struct Identity {
     pub signer: Signer,
     /// The ssh-keygen binary.
     pub tool: Tool,
+    /// The git config entry that named the key.
+    pub from: &'static str,
+    /// A hardware token's key named by a file that is not its `.pub`: ssh-keygen would load
+    /// the handle itself, ask for a touch on the stderr jtac captures, and read a PIN from the
+    /// stdin that carries the message, so `waive` refuses it (decision 73).
+    pub token_file: bool,
 }
 
 /// Ask `ssh-keygen -l` for the fingerprint (DESIGN.md section 11.8). A leading `~` in a path
@@ -36,7 +42,7 @@ pub fn identity(r: Resolved) -> Result<Identity, SignError> {
     };
     let (path, named): (&Path, PathBuf) = match (&key, &literal) {
         (KeyRef::File(path), _) => (path, path.clone()),
-        (_, Some(file)) => (file.as_ref(), PathBuf::from("jtac.signingkey")),
+        (_, Some(file)) => (file.as_ref(), PathBuf::from(r.from)),
         (KeyRef::Literal(_), None) => unreachable!("a literal key was written to a file"),
     };
     let args: [&OsStr; 3] = ["-l".as_ref(), "-f".as_ref(), path.as_os_str()];
@@ -51,6 +57,7 @@ pub fn identity(r: Resolved) -> Result<Identity, SignError> {
         path: named,
         what: "ssh-keygen -l printed no fingerprint".into(),
     })?;
+    let token_file = token(&out) && matches!(&key, KeyRef::File(p) if !public(p));
     Ok(Identity {
         key,
         signer: Signer {
@@ -58,7 +65,19 @@ pub fn identity(r: Resolved) -> Result<Identity, SignError> {
             fingerprint,
         },
         tool,
+        from: r.from,
+        token_file,
     })
+}
+
+/// A token key's `.pub` file starts with its type; anything else, unreadable included, is
+/// taken for the handle (`a_hardware_key_named_by_its_handle_file_is_a_token_file`).
+fn public(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut head = [0u8; 3];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| &head == b"sk-")
 }
 
 /// The ssh-keygen a verifier runs: `gpg.ssh.program` as [`resolve`](crate::resolve) reads it,

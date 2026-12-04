@@ -336,14 +336,14 @@ impl Refusal {
     }
 
     /// No signing key, or no principal, in git config.
-    pub fn no_identity(err: &jtac_sign::ResolveError) -> Self {
+    pub fn no_identity(err: &jtac_sign::ResolveError, command: &str) -> Self {
         let how = match err {
-            jtac_sign::ResolveError::NoKey => {
+            jtac_sign::ResolveError::NoKey => format!(
                 "Run `jtac init`, which keeps an SSH `user.signingkey` or generates a dedicated \
-                 key and names it in `jtac.signingkey`, then `jtac check`."
-            }
+                 key and names it in `jtac.signingkey`, then `{command}`."
+            ),
             jtac_sign::ResolveError::NoPrincipal => {
-                "Run `git config user.email <you@example.com>`, then `jtac check`."
+                format!("Run `git config user.email <you@example.com>`, then `{command}`.")
             }
         };
         Self::new(
@@ -355,13 +355,15 @@ impl Refusal {
     }
 
     /// ssh-keygen could not run, read the key, or signed with another key.
-    pub fn sign(err: &jtac_sign::SignError) -> Self {
+    pub fn sign(err: &jtac_sign::SignError, from: &str, command: &str) -> Self {
         Self::new(
             format!("cannot sign: {err}."),
-            "jtac never prompts for a passphrase and never writes a root it could not sign; a \
+            "jtac never prompts for a passphrase and never writes evidence it could not sign; a \
              key that needs one must be in the agent and named by its `.pub` file.",
-            "Fix the key git config names (`git config jtac.signingkey`), or add it to the \
-             agent (`ssh-add <key>`), then run `jtac check` again.",
+            format!(
+                "Fix the key git config names (`git config {from}`), or add it to the agent \
+                 (`ssh-add <key>`) and name its `.pub` file, then run `{command}` again."
+            ),
         )
     }
 
@@ -760,6 +762,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_signing_refusal_names_the_config_entry_and_the_command_to_run_again() {
+        let other = jtac_sign::SignError::KeyMismatch {
+            expected: "a".into(),
+            found: "b".into(),
+        };
+        let waive = Refusal::sign(&other, "jtac.waivekey", "jtac waive HEAD --reason ok");
+        assert!(
+            waive.how.contains("`git config jtac.waivekey`"),
+            "{waive:?}"
+        );
+        assert!(
+            waive
+                .how
+                .contains("run `jtac waive HEAD --reason ok` again"),
+            "{waive:?}"
+        );
+        let none = Refusal::no_identity(&jtac_sign::ResolveError::NoKey, "jtac waive HEAD");
+        assert!(none.how.ends_with("then `jtac waive HEAD`."), "{none:?}");
+    }
+
+    #[test]
     fn every_refusal_has_three_non_empty_parts_and_names_the_next_command() {
         let parse = jtac_policy::parse("version = 3\n").unwrap_err();
         let spawn = RepoError::Git(GitError::Spawn {
@@ -785,12 +808,16 @@ mod tests {
             Refusal::shallow(),
             Refusal::moved(None),
             Refusal::moved(Some("y")),
-            Refusal::no_identity(&jtac_sign::ResolveError::NoKey),
-            Refusal::no_identity(&jtac_sign::ResolveError::NoPrincipal),
-            Refusal::sign(&jtac_sign::SignError::KeyMismatch {
-                expected: "a".into(),
-                found: "b".into(),
-            }),
+            Refusal::no_identity(&jtac_sign::ResolveError::NoKey, "jtac check"),
+            Refusal::no_identity(&jtac_sign::ResolveError::NoPrincipal, "jtac waive HEAD"),
+            Refusal::sign(
+                &jtac_sign::SignError::KeyMismatch {
+                    expected: "a".into(),
+                    found: "b".into(),
+                },
+                "jtac.waivekey",
+                "jtac waive HEAD --reason ok",
+            ),
             Refusal::store("disk full"),
             Refusal::exe(&std::io::Error::other("gone")),
             Refusal::no_state(),

@@ -10,6 +10,7 @@ use jtac_sign::{
     GitConfig, Identity, KeyRef, Namespace, Resolved, SignError, TRUST_CAP, Tool, Trust, Verified,
     confine, identity, resolve, sign, verify,
 };
+use jtac_testkit::{TOKEN, TOKEN_PUB};
 
 /// A trust-file row: principal, key name, options.
 type Line<'a> = (&'a str, &'a str, &'a str);
@@ -631,6 +632,7 @@ fn the_fingerprint_is_the_same_for_a_private_public_or_certificate_key() {
         key,
         principal: "dev@example.com".into(),
         program: PathBuf::from("ssh-keygen"),
+        from: "jtac.waivekey",
     };
     let err = identity(resolved(KeyRef::File(k.path("absent")))).unwrap_err();
     assert!(
@@ -639,9 +641,35 @@ fn the_fingerprint_is_the_same_for_a_private_public_or_certificate_key() {
     );
     let err = identity(resolved(KeyRef::Literal("ssh-ed25519 !!!".into()))).unwrap_err();
     assert!(
-        matches!(&err, SignError::Key { path, .. } if path.ends_with("jtac.signingkey")),
+        matches!(&err, SignError::Key { path, .. } if path.ends_with("jtac.waivekey")),
         "{err}"
     );
+}
+
+#[test]
+fn a_hardware_key_named_by_its_handle_file_is_a_token_file() {
+    let k = Keys::new();
+    std::fs::write(k.path("token"), TOKEN).unwrap();
+    std::fs::write(
+        k.path("token.pub"),
+        format!("{TOKEN_PUB} dev@example.com\n"),
+    )
+    .unwrap();
+    let handle = k.id(KeyRef::File(k.path("token")));
+    assert!(handle.token_file);
+    assert_eq!(handle.from, "jtac.signingkey");
+    std::fs::remove_file(k.path("token.pub")).unwrap();
+    assert!(
+        k.id(KeyRef::File(k.path("token"))).token_file,
+        "no .pub beside it"
+    );
+    std::fs::write(k.path("token.pub"), format!("{TOKEN_PUB}\n")).unwrap();
+    let public = k.id(KeyRef::File(k.path("token.pub")));
+    assert!(!public.token_file);
+    assert_eq!(public.signer, handle.signer);
+    assert!(!k.id(KeyRef::Literal(TOKEN_PUB.into())).token_file);
+    assert!(!k.id(KeyRef::File(k.path("key"))).token_file);
+    assert!(!k.id(KeyRef::File(k.path("key.pub"))).token_file);
 }
 
 #[test]

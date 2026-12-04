@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 pub use confine::{confine, unscoped};
 pub use identity::{Identity, identity, verifier};
-pub use key::{GitConfig, KeyRef, ResolveError, Resolved, resolve};
+pub use key::{GitConfig, KeyRef, ResolveError, Resolved, resolve, resolve_waiver};
 pub use namespace::Namespace;
 pub use sign::sign;
 pub use tool::Tool;

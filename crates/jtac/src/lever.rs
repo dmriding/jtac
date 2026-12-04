@@ -9,7 +9,7 @@ use std::path::Path;
 
 use jtac_core::{Body, GitOid, SignedLever, Ts, Waivable, expired, scope_at};
 use jtac_gate::{WaiverFact, WaiverTrust, Withheld};
-use jtac_sign::{Namespace, Verified};
+use jtac_sign::{Namespace, Tool, Verified};
 use jtac_store::Store;
 
 use crate::coverage;
@@ -48,7 +48,7 @@ pub fn judged(
     now: Ts,
     notes: &mut Vec<String>,
 ) -> Result<Stored, Refusal> {
-    let live = |l: &SignedLever| !matches!(&l.node.body, Body::Lever(b) if expired(b, now));
+    let live = |l: &SignedLever| matches!(&l.node.body, Body::Lever(b) if !expired(b, now));
     let stored: Vec<SignedLever> = (store.levers().map_err(Refusal::store)?.into_iter())
         .filter(live)
         .collect();
@@ -56,18 +56,89 @@ pub fn judged(
     if stored.is_empty() {
         return Ok(out);
     }
-    let signers = in_force(repo, notes, &mut out.unnamed)?;
-    let trust = signers
-        .as_ref()
-        .map_or(jtac_sign::Trust::None, Signers::as_sign);
-    let tool = coverage::verifier(repo)?;
+    let trust = InForce::read(repo, notes)?;
+    out.unnamed = trust.unnamed;
     for lever in stored {
-        let Body::Lever(body) = &lever.node.body else {
-            continue;
+        match trust.judge(&lever)? {
+            Judged::Counted => out.counted.push(lever),
+            Judged::Withheld(why) => out.withheld.push((lever, why)),
+            Judged::Invalid(what) => {
+                let id = lever.node.id().map_err(Refusal::internal)?;
+                notes.push(format!(
+                    "waiver {id} is not applied: its signature does not hold ({what}); remove \
+                     `{}` and write it again with `jtac waive`",
+                    store.lever_path(&id).display()
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One waiver under the trust in force.
+pub enum Judged {
+    /// Offered to the verdict.
+    Counted,
+    /// Applied nowhere.
+    Withheld(Withheld),
+    /// Its signature does not hold over its node.
+    Invalid(String),
+}
+
+/// The default branch tip's `.jtac/signers` and the verifier: the one local judgement,
+/// `check`'s, `status`'s and `waive`'s note's.
+pub struct InForce {
+    signers: Option<Signers>,
+    tool: Tool,
+    /// The clone names no default branch, so no signer is judged.
+    pub unnamed: bool,
+    /// The default branch as shown, `origin/main`, where one is named.
+    pub shown: Option<String>,
+}
+
+impl InForce {
+    /// Read the file; `signers` is `None` where no trust is in force, with a note when the
+    /// tip holds no file.
+    pub fn read(repo: &Path, notes: &mut Vec<String>) -> Result<Self, Refusal> {
+        let format = repo::format(repo).map_err(|e| Refusal::repository(&e))?;
+        let tool = coverage::verifier(repo)?;
+        let Some((tip, shown)) =
+            repo::default_tip(repo, &format).map_err(|e| Refusal::repository(&e))?
+        else {
+            return Ok(Self {
+                signers: None,
+                tool,
+                unnamed: true,
+                shown: None,
+            });
         };
+        let signers = match Signers::at(repo, &tip, &shown)? {
+            signers @ Signers::Tree { .. } => Some(signers),
+            _ => {
+                notes.push(format!(
+                    "every stored waiver whose signature holds is offered with its signer \
+                     unjudged: {shown} holds no `.jtac/signers`, so no trust is in force"
+                ));
+                None
+            }
+        };
+        Ok(Self {
+            signers,
+            tool,
+            unnamed: false,
+            shown: Some(shown),
+        })
+    }
+
+    /// The waiver's signature over its node, then the one judgement of its signer.
+    pub fn judge(&self, lever: &SignedLever) -> Result<Judged, Refusal> {
+        let Body::Lever(body) = &lever.node.body else {
+            return Ok(Judged::Invalid("not a lever node".to_owned()));
+        };
+        let trust = (self.signers.as_ref()).map_or(jtac_sign::Trust::None, Signers::as_sign);
         let bytes = lever.node.canonical_bytes().map_err(Refusal::internal)?;
         let verified = jtac_sign::verify(
-            &tool,
+            &self.tool,
             trust,
             &body.signer,
             Namespace::Lever,
@@ -77,19 +148,8 @@ pub fn judged(
         )
         .map_err(|e| Refusal::lever_verifier(&e))?;
         let signer = match verified {
-            Verified::Invalid { what } => {
-                let id = lever.node.id().map_err(Refusal::internal)?;
-                notes.push(format!(
-                    "waiver {id} is not applied: its signature does not hold ({what}); remove \
-                     `{}` and write it again with `jtac waive`",
-                    store.lever_path(&id).display()
-                ));
-                continue;
-            }
-            _ if signers.is_none() => {
-                out.counted.push(lever);
-                continue;
-            }
+            Verified::Invalid { what } => return Ok(Judged::Invalid(what)),
+            _ if self.signers.is_none() => return Ok(Judged::Counted),
             Verified::Trusted => WaiverTrust::Trusted,
             Verified::Unknown { confined, .. } => WaiverTrust::refused(confined),
         };
@@ -98,36 +158,6 @@ pub fn judged(
             signer,
             after: None,
         };
-        match jtac_gate::waiver(&fact) {
-            Ok(()) => out.counted.push(lever),
-            Err(why) => out.withheld.push((lever, why)),
-        }
-    }
-    Ok(out)
-}
-
-/// The default branch tip's `.jtac/signers`; `None` where no trust is in force, with a note
-/// when that tip holds no file, or `unnamed` set when the clone names no default branch.
-fn in_force(
-    repo: &Path,
-    notes: &mut Vec<String>,
-    unnamed: &mut bool,
-) -> Result<Option<Signers>, Refusal> {
-    let format = repo::format(repo).map_err(|e| Refusal::repository(&e))?;
-    let Some((tip, shown)) =
-        repo::default_tip(repo, &format).map_err(|e| Refusal::repository(&e))?
-    else {
-        *unnamed = true;
-        return Ok(None);
-    };
-    match Signers::at(repo, &tip, &shown)? {
-        signers @ Signers::Tree { .. } => Ok(Some(signers)),
-        _ => {
-            notes.push(format!(
-                "every stored waiver whose signature holds is offered with its signer unjudged: \
-                 {shown} holds no `.jtac/signers`, so no trust is in force"
-            ));
-            Ok(None)
-        }
+        Ok(jtac_gate::waiver(&fact).map_or_else(Judged::Withheld, |()| Judged::Counted))
     }
 }

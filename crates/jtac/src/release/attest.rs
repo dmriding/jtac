@@ -80,6 +80,16 @@ pub fn build(d: &Derived<'_>, now: Ts, gate: GateRef, signer: Signer) -> Release
     }
 }
 
+/// `jtac release <tag> --push <remote>`, quoted, for a refusal to name.
+pub fn again(tag: &str, remote: &str) -> String {
+    use jtac_checks::diff::git::quoted;
+    format!(
+        "jtac release {} --push {}",
+        quoted(tag, "<tag>"),
+        quoted(remote, "<remote>")
+    )
+}
+
 /// Sign, refuse a key the tag's trust does not name for the namespace, store, push.
 pub fn attest(
     repo: &Path,
@@ -90,7 +100,8 @@ pub fn attest(
     remote: &str,
 ) -> Result<Attested, Refusal> {
     let bytes = release.canonical_bytes().map_err(Refusal::internal)?;
-    let sig = sign(id, Namespace::Release, &bytes).map_err(|e| Refusal::sign(&e))?;
+    let sig = sign(id, Namespace::Release, &bytes)
+        .map_err(|e| Refusal::sign(&e, id.from, &again(&release.tag, remote)))?;
     let tool = coverage::verifier(repo)?;
     let verified = verify(
         &tool,

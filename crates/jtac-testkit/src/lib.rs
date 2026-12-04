@@ -10,6 +10,21 @@ use std::process::Command;
 
 pub use feed::feed;
 
+/// A hardware key's handle file (`sk-ssh-ed25519@openssh.com`), written by hand: ssh-keygen
+/// reads its type and fingerprint with no token present, and nothing can sign with it.
+pub const TOKEN: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAASgAAABpzay1zc2
+gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAACDMZUnbgP6+OquEszPA7/dhlZBoPn8t0KZ7F99M
+GhQuAgAAAARzc2g6AAAAsGp0YWNqdGFjAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY2
+9tAAAAIMxlSduA/r46q4SzM8Dv92GVkGg+fy3QpnsX30waFC4CAAAABHNzaDoBAAAAQCk4
+pWWl8TcLlcoT4a6vJTxNc/+hsGt3ZXeC35a95X/BKTilZaXxNwuVyhPhrq8lPE1z/6Gwa3
+dld4Lflr3lf8EAAAAAAAAAD2RldkBleGFtcGxlLmNvbQEC
+-----END OPENSSH PRIVATE KEY-----
+";
+
+/// [`TOKEN`]'s public key line.
+pub const TOKEN_PUB: &str = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMxlSduA/r46q4SzM8Dv92GVkGg+fy3QpnsX30waFC4CAAAABHNzaDo=";
+
 /// A repository under a temp directory, deleted on drop.
 pub struct Repo {
     dir: tempfile::TempDir,

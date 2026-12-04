@@ -12,6 +12,11 @@ pub(crate) fn listed(stdout: &[u8]) -> Option<String> {
     sha256(fields.get(1))
 }
 
+/// Whether an `ssh-keygen -l` line's type is a hardware token's: `(ED25519-SK)`, `(ECDSA-SK)`.
+pub(crate) fn token(stdout: &[u8]) -> bool {
+    fields(stdout).last().is_some_and(|t| t.ends_with("-SK)"))
+}
+
 fn fields(stdout: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(stdout)
         .lines()
@@ -43,5 +48,21 @@ mod tests {
             assert_eq!(listed(text.as_bytes()), None, "{text:?}");
         }
         assert_eq!(listed(good.as_bytes()), None);
+    }
+
+    #[test]
+    fn a_token_key_is_read_off_the_type_that_ends_the_list_line() {
+        let rows = [
+            ("256 {FP} dev@example.com (ED25519-SK)\n", true),
+            ("256 {FP} dev@example.com (ECDSA-SK)\r\n", true),
+            ("256 {FP} no comment (ED25519)\n", false),
+            ("256 {FP} (ED25519-SK) in a comment (ED25519)\n", false),
+            ("256 {FP} a (ED25519-SK-CERT)\n", false),
+            ("", false),
+        ];
+        for (line, want) in rows {
+            let line = line.replace("{FP}", FP);
+            assert_eq!(token(line.as_bytes()), want, "{line:?}");
+        }
     }
 }

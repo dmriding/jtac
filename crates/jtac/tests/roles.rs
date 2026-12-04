@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use jtac_core::{Action, Body, GitOid, LeverBody, Node, Scope, Sha256Digest, Signer};
-use jtac_testkit::Repo;
+use jtac_testkit::{Repo, TOKEN};
 use serde_json::Value;
 
 fn me() -> String {
@@ -48,6 +48,7 @@ fn use_key(repo: &Repo, key: &Path, email: &str) {
 struct Ran {
     code: i32,
     stdout: String,
+    stderr: String,
 }
 
 fn jtac(repo: &Repo, args: &[&str]) -> Ran {
@@ -58,6 +59,7 @@ fn jtac(repo: &Repo, args: &[&str]) -> Ran {
     Ran {
         code,
         stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr,
     }
 }
 
@@ -198,16 +200,22 @@ fn a_waiver_the_default_branch_confines_its_key_from_is_withheld_by_check_status
 fn a_default_branch_signers_file_too_large_to_trust_is_refused_naming_that_branch() {
     let t = team(|_| Some(format!("{}\n", "#".repeat(1 << 20))));
     t.remove_test();
+    t.repo.git(&["remote", "set-head", "origin", "--delete"]);
     t.waive_as(&t.dev, "dev@example.com", &["HEAD", "--reason", "obsolete"]);
-    for cmd in ["check", "status"] {
-        let out = t.repo.command(env!("CARGO_BIN_EXE_jtac"), &[cmd]);
+    t.repo.git(&["remote", "set-head", "origin", "main"]);
+    for cmd in [
+        &["check"][..],
+        &["status"],
+        &["waive", "HEAD", "--reason", "again"],
+    ] {
+        let out = t.repo.command(env!("CARGO_BIN_EXE_jtac"), cmd);
         let stderr = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(out.status.code(), Some(2), "{cmd}: {stderr}");
+        assert_eq!(out.status.code(), Some(2), "{cmd:?}: {stderr}");
         assert!(
             stderr.contains("`.jtac/signers` at origin/main is larger than the trust file cap"),
-            "{cmd}: {stderr}"
+            "{cmd:?}: {stderr}"
         );
-        assert!(!stderr.contains("at HEAD"), "{cmd}: {stderr}");
+        assert!(!stderr.contains("at HEAD"), "{cmd:?}: {stderr}");
     }
 }
 
@@ -250,6 +258,115 @@ fn a_waiver_signed_by_a_key_whose_line_names_jtac_lever_v1_clears_the_finding_at
     assert_eq!(exit, 0, "{c}");
     assert_eq!(c["withheld_waivers"], serde_json::json!([]));
     assert_eq!(c["verdict"]["state"], "declared_off");
+}
+
+/// `waive` with the root's key, which the default branch confines, keeps the waiver and says
+/// what `check` will do with it; the same person's override key, named by `jtac.waivekey`,
+/// signs one that clears the finding at `check` and at CI.
+#[test]
+fn a_waiver_signed_through_jtac_waivekey_clears_the_finding_the_roots_key_could_not() {
+    let t = team(|t| {
+        let lever = key(&t.repo, "override", "dev@example.com");
+        Some(format!(
+            "{}{}",
+            line(&t.dev, "dev@example.com", Some("jtac-root-v1")),
+            line(&lever, "dev@example.com", Some("jtac-lever-v1"))
+        ))
+    });
+    t.remove_test();
+    let ran = jtac(&t.repo, &["waive", "HEAD", "--reason", "mine", "--json"]);
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let root: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(root["counted"], false, "{root}");
+    assert_eq!(code(&root), "not-permitted", "{root}");
+    for part in [
+        "will not apply it (not-permitted): ",
+        "under the `.jtac/signers` of origin/main.\n",
+        "This is a note, not a refusal",
+        "`git config jtac.waivekey <that key's .pub file>`, then `jtac waive HEAD --reason mine`",
+        "the gate reads the file on origin/main",
+    ] {
+        assert!(ran.stderr.contains(part), "{part:?}: {}", ran.stderr);
+    }
+    let lever = t.repo.path().join(".git").join("override");
+    let path = lever.to_string_lossy().replace('\\', "/");
+    t.repo.git(&["config", "jtac.waivekey", &path]);
+    let ran = jtac(
+        &t.repo,
+        &["waive", "HEAD", "--reason", "approved", "--json"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    let over: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(over["counted"], true, "{over}");
+    assert!(over["withheld"].is_null(), "{over}");
+    assert_eq!(over["signer"]["principal"], "dev@example.com");
+    assert_ne!(over["signer"]["fingerprint"], root["signer"]["fingerprint"]);
+    assert!(
+        !ran.stderr.contains("jtac: this waiver is kept"),
+        "{}",
+        ran.stderr
+    );
+    let (exit, v) = json(&t.repo, &["check", "--json"]);
+    assert_eq!(exit, 0, "{v}");
+    assert_eq!(v["state"], "declared_off");
+    assert_eq!(v["waivers"][0]["lever"], over["lever"], "{v}");
+    assert_eq!(v["withheld_waivers"][0]["lever"], root["lever"], "{v}");
+    let (exit, c) = json(&t.repo, &["ci", "--base", "main", "--json"]);
+    assert_eq!(exit, 0, "{c}");
+    assert_eq!(c["verdict"]["state"], "declared_off");
+}
+
+/// `waive --ci` on a merge from before the default branch narrowed the key reads the
+/// narrowing, as `check` on that merge would, not the merge's own file.
+#[test]
+fn waive_ci_on_a_merge_from_before_the_narrowing_reads_the_narrowing() {
+    let t = team(|t| Some(line(&t.dev, "dev@example.com", None)));
+    t.repo.git(&["switch", "-q", "main"]);
+    t.repo.write("src/other.rs", b"fn b() {}\n");
+    let merged = t.repo.commit("merged without CI");
+    let narrowed = line(&t.dev, "dev@example.com", Some("jtac-root-v1"));
+    t.repo.write(".jtac/signers", narrowed.as_bytes());
+    t.repo.commit("narrow the dev key");
+    t.repo.git(&["push", "-q", "origin", "main"]);
+    let ran = jtac(
+        &t.repo,
+        &["waive", &merged, "--ci", "--reason", "runners were down"],
+    );
+    assert_eq!(ran.code, 0, "{}", ran.stderr);
+    assert!(
+        ran.stdout
+            .contains("  counts  no, at `check` and CI (not-permitted: "),
+        "{}",
+        ran.stdout
+    );
+    let again = format!("`jtac waive {merged} --ci --reason 'runners were down'`");
+    assert!(ran.stderr.contains(&again), "{}", ran.stderr);
+}
+
+/// A hardware key named by its handle file would ask for its touch where nobody sees it.
+#[test]
+fn waive_refuses_a_hardware_key_named_by_its_handle_file_and_names_ssh_add() {
+    let t = team(confined);
+    let handle = t.repo.path().join(".git").join("token");
+    std::fs::write(&handle, TOKEN).unwrap();
+    let path = handle.to_string_lossy().replace('\\', "/");
+    t.repo.git(&["config", "jtac.waivekey", &path]);
+    t.remove_test();
+    let out = t
+        .repo
+        .command(&me(), &["waive", "HEAD", "--reason", "mine"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    for part in [
+        "`jtac.waivekey` names ",
+        "a hardware key's file",
+        "Run `ssh-add ",
+        ".pub`, then `jtac waive HEAD --reason mine`.",
+    ] {
+        assert!(stderr.contains(part), "{part:?}: {stderr}");
+    }
+    let (_, s) = json(&t.repo, &["status", "--json"]);
+    assert_eq!(s["withheld_waivers"], serde_json::json!([]), "{s}");
 }
 
 /// The file is the default branch tip's, not the branch's own or its base's: a key narrowed
@@ -351,6 +468,10 @@ fn with_no_signers_file_on_the_default_branch_or_no_default_branch_waivers_apply
     let (_, s) = json(&t.repo, &["status", "--json"]);
     assert_eq!(s["waivers"][0]["counted"], true, "{s}");
     assert!(s["notes"].to_string().contains("signer unjudged"), "{s}");
+    let ran = jtac(&t.repo, &["waive", "HEAD", "--reason", "again", "--json"]);
+    let w: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!((ran.code, &w["counted"]), (0, &Value::Bool(true)), "{w}");
+    assert!(ran.stderr.is_empty(), "{}", ran.stderr);
 }
 
 /// An expired stored waiver is skipped before any signature check: a corrupt signature on

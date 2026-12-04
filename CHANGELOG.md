@@ -44,6 +44,15 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   `root-untrusted`, `after-uncovered`, `not-permitted` or `unknown-signer`, and the reason);
   `release` prints its waivers. Expired stored waivers are skipped before any signature
   check. A refusal of `.jtac/signers` names the commit it was read at, not HEAD.
+- (0.2.45) Signer roles, second half (M23b): `jtac waive` signs with the key
+  `jtac.waivekey` names in git config, spelled as `jtac.signingkey` is, and with the root's
+  key where it is unset. It judges the waiver it signed as `check` would, under the
+  `.jtac/signers` of the commit `origin/HEAD` names, and where that file does not let the key
+  waive it prints a three-part note on stderr and `counts  no` on stdout; `--json` gains
+  `counted` and `withheld`. The waiver is kept either way. `waive` refuses a hardware key
+  named by its handle file and names `ssh-add`. A signing refusal names the git config entry
+  that named the key and the command to run again, `waive`'s and `release`'s included;
+  before, every one named `jtac.signingkey` and `jtac check`.
 
 ## [0.2.37] - 2026-11-19
 

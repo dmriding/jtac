@@ -47,8 +47,8 @@ pub fn record(
     )
     .map_err(Refusal::internal)?;
     let bytes = root.canonical_bytes().map_err(Refusal::internal)?;
-    let sig =
-        sign(site.identity, Namespace::of_root(&root), &bytes).map_err(|e| Refusal::sign(&e))?;
+    let sig = sign(site.identity, Namespace::of_root(&root), &bytes)
+        .map_err(|e| Refusal::sign(&e, site.identity.from, "jtac check"))?;
     match site.store.put_record(&root, sig.as_bytes(), &leaves) {
         Ok(id) => Ok(Recorded {
             id,

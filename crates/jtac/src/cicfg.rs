@@ -389,6 +389,8 @@ mod tests {
                 fingerprint: "SHA256:AAAA".to_owned(),
             },
             tool: jtac_sign::Tool::new("ssh-keygen"),
+            from: "jtac.signingkey",
+            token_file: false,
         };
         let rows = [
             Refusal::init_no_forge("gitlab"),
