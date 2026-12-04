@@ -113,7 +113,7 @@ pub fn attest(
         &sig,
     )
     .map_err(|e| signers.refusal("release", &e))?;
-    if verified != Verified::Trusted {
+    if !matches!(verified, Verified::Trusted { .. }) {
         return Err(Refusal::release_untrusted(
             &release.tag,
             &release.signer,
@@ -158,7 +158,7 @@ pub fn trust_of(
     )
     .map_err(|e| signers.refusal("release", &e))?;
     Ok(match verified {
-        Verified::Trusted => "trusted",
+        Verified::Trusted { .. } => "trusted",
         Verified::Unknown { .. } => "unknown",
         Verified::Invalid { .. } => "invalid",
     })

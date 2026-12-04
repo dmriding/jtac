@@ -1,0 +1,126 @@
+{
+  "commit": "f7a40a26b361dce1f89d1af27649656adc02393a",
+  "signers": "ed25519-sk-touched@example.com sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIDwCmtgi+znvjrRyhQRmQ7IwysPBhO5ceq/US8N1Tx1EAAAABHNzaDo=\ned25519-sk-untouched@example.com sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIMYQEtlLS9XZVdwbj11WycEmq6kZ2HUGWdOvvZNQb3ybAAAABHNzaDo=\necdsa-sk-touched@example.com sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBDeh/NqnIfq7riHGlUBQmVdKtRBp30kBT+HxB1ivD0ItGuqqxYggLVMqcM0iTE8n4n/suzDJIpD+iCl3WzIo6KIAAAAEc3NoOg==\necdsa-sk-untouched@example.com sk-ecdsa-sha2-nistp256@openssh.com AAAAInNrLWVjZHNhLXNoYTItbmlzdHAyNTZAb3BlbnNzaC5jb20AAAAIbmlzdHAyNTYAAABBBHOK9Fzs0MQQR6yfb/hrnbvFxwwU1pbUpgRPnm5dK3HaE+rzz0EG+CVWgzst76LEMTDIFL2sLp63GHnh0b6PUVcAAAAEc3NoOg==\ned25519@example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDNi9Q+ex+4CG54F+nF1ZD8cDkAh5ROLErg1Jt6H2sdO\n",
+  "rows": [
+    {
+      "name": "ed25519-sk-touched",
+      "lever": {
+        "node": {
+          "v": 1,
+          "kind": "lever",
+          "tree": "sha1:5d47ca70189a19962e7e5e0cff7f64289bcbcdce",
+          "policy": "sha256:2624dcaa2823a865435b86284a4ef998d3eac205c698d61a1656adc9efc385d0",
+          "ts": "2026-12-04T15:13:13Z",
+          "body": {
+            "action": "waive",
+            "signer": {
+              "principal": "ed25519-sk-touched@example.com",
+              "fingerprint": "SHA256:9/xIJCVG30K3Wc4JSpipbfIox6kTVg8+PbDPNU8DlxI"
+            },
+            "reason": "presence fixture",
+            "scope": {
+              "commit": "sha1:f7a40a26b361dce1f89d1af27649656adc02393a"
+            }
+          }
+        },
+        "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgPAKa2C\nL7Oe+OtHKFBGZDsjDKw8GE7lx6r9RLw3VPHUQAAAAEc3NoOgAAAA1qdGFjLWxldmVyLXYx\nAAAAAAAAAAZzaGE1MTIAAABnAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAQN\ngZObHUPNgre5PTmJLiEehy6aa1SNUPBpnbtVZ7SzCwDK7bfeziSl7iNieP/VixuNupWqB0\n/yH/IPkXTyxkBQABEjRWeA==\n-----END SSH SIGNATURE-----\n"
+      }
+    },
+    {
+      "name": "ed25519-sk-untouched",
+      "lever": {
+        "node": {
+          "v": 1,
+          "kind": "lever",
+          "tree": "sha1:5d47ca70189a19962e7e5e0cff7f64289bcbcdce",
+          "policy": "sha256:2624dcaa2823a865435b86284a4ef998d3eac205c698d61a1656adc9efc385d0",
+          "ts": "2026-12-04T15:13:13Z",
+          "body": {
+            "action": "waive",
+            "signer": {
+              "principal": "ed25519-sk-untouched@example.com",
+              "fingerprint": "SHA256:iy61vNRVTHWp8s6iXf4zxdLO82Th2eL43kUxvdMSrCE"
+            },
+            "reason": "presence fixture",
+            "scope": {
+              "commit": "sha1:f7a40a26b361dce1f89d1af27649656adc02393a"
+            }
+          }
+        },
+        "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAEoAAAAac2stc3NoLWVkMjU1MTlAb3BlbnNzaC5jb20AAAAgxhAS2U\ntL1dlV3BuPXVbJwSarqRnYdQZZ06+9k1BvfJsAAAAEc3NoOgAAAA1qdGFjLWxldmVyLXYx\nAAAAAAAAAAZzaGE1MTIAAABnAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAQO\n3zUqjQCYCDd3HAKWGZwpF4I0qG0s10jOOLbkCFsTd0/Ihy+hluKtmfihv8nbA9mTHIaRpZ\nkceWnQ5q6rgPawkAEjRWeA==\n-----END SSH SIGNATURE-----\n"
+      }
+    },
+    {
+      "name": "ecdsa-sk-touched",
+      "lever": {
+        "node": {
+          "v": 1,
+          "kind": "lever",
+          "tree": "sha1:5d47ca70189a19962e7e5e0cff7f64289bcbcdce",
+          "policy": "sha256:2624dcaa2823a865435b86284a4ef998d3eac205c698d61a1656adc9efc385d0",
+          "ts": "2026-12-04T15:13:13Z",
+          "body": {
+            "action": "waive",
+            "signer": {
+              "principal": "ecdsa-sk-touched@example.com",
+              "fingerprint": "SHA256:+3eM2FbzPOGYJpKxsRGdR45WaNk4xS54DpUto5uq7d8"
+            },
+            "reason": "presence fixture",
+            "scope": {
+              "commit": "sha1:f7a40a26b361dce1f89d1af27649656adc02393a"
+            }
+          }
+        },
+        "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ\nAAAAhuaXN0cDI1NgAAAEEEN6H82qch+ruuIcaVQFCZV0q1EGnfSQFP4fEHWK8PQi0a6qrF\niCAtUypwzSJMTyfif+y7MMkikP6IKXdbMijoogAAAARzc2g6AAAADWp0YWMtbGV2ZXItdj\nEAAAAAAAAABnNoYTUxMgAAAHcAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3No\nLmNvbQAAAEgAAAAgBFQGNoQVZCrGobwO4GmHMq9MFMpv2pHeBklQ0Ezl5e4AAAAgbOgeg0\nD7nc/Cflik8ul4kDwpkJoCOzRZjBujkrSjx5EBEjRWeA==\n-----END SSH SIGNATURE-----\n"
+      }
+    },
+    {
+      "name": "ecdsa-sk-untouched",
+      "lever": {
+        "node": {
+          "v": 1,
+          "kind": "lever",
+          "tree": "sha1:5d47ca70189a19962e7e5e0cff7f64289bcbcdce",
+          "policy": "sha256:2624dcaa2823a865435b86284a4ef998d3eac205c698d61a1656adc9efc385d0",
+          "ts": "2026-12-04T15:13:13Z",
+          "body": {
+            "action": "waive",
+            "signer": {
+              "principal": "ecdsa-sk-untouched@example.com",
+              "fingerprint": "SHA256:lbpHADESKwd0J/P6GTSwhsKF8i23H7b6A9VTwh7/+ds"
+            },
+            "reason": "presence fixture",
+            "scope": {
+              "commit": "sha1:f7a40a26b361dce1f89d1af27649656adc02393a"
+            }
+          }
+        },
+        "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAAH8AAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3NoLmNvbQ\nAAAAhuaXN0cDI1NgAAAEEEc4r0XOzQxBBHrJ9v+Gudu8XHDBTWltSmBE+ebl0rcdoT6vPP\nQQb4JVaDOy3vosQxMMgUvawunrcYeeHRvo9RVwAAAARzc2g6AAAADWp0YWMtbGV2ZXItdj\nEAAAAAAAAABnNoYTUxMgAAAHkAAAAic2stZWNkc2Etc2hhMi1uaXN0cDI1NkBvcGVuc3No\nLmNvbQAAAEoAAAAhANhAtqReuJDoxnaoTxGL4uWEED2fmAA4v+9cdwGXP4n9AAAAIQCSLr\nQBRMVgZfumFS5tSyjSoL82rstZ8+1YNxpouc22HQASNFZ4\n-----END SSH SIGNATURE-----\n"
+      }
+    },
+    {
+      "name": "ed25519",
+      "lever": {
+        "node": {
+          "v": 1,
+          "kind": "lever",
+          "tree": "sha1:5d47ca70189a19962e7e5e0cff7f64289bcbcdce",
+          "policy": "sha256:2624dcaa2823a865435b86284a4ef998d3eac205c698d61a1656adc9efc385d0",
+          "ts": "2026-12-04T15:13:13Z",
+          "body": {
+            "action": "waive",
+            "signer": {
+              "principal": "ed25519@example.com",
+              "fingerprint": "SHA256:M43tQCi1u8RiORcFGL9jr1+AKyL9yFERpp/Eu+m87Yg"
+            },
+            "reason": "presence fixture",
+            "scope": {
+              "commit": "sha1:f7a40a26b361dce1f89d1af27649656adc02393a"
+            }
+          }
+        },
+        "sig": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgM2L1D57H7gIbngX6cXVkPxwOQC\nHlE4sSuDUm3ofax04AAAANanRhYy1sZXZlci12MQAAAAAAAAAGc2hhNTEyAAAAUwAAAAtz\nc2gtZWQyNTUxOQAAAECmKDgVVU9aoFGFLlX8N3v81WIaa/1TuiPKe5PTJ8i1/qdwgh4npW\nRyXgS4aLfzo/c1mV8X65pnk+e+sTpA6zkE\n-----END SSH SIGNATURE-----\n"
+      }
+    }
+  ]
+}

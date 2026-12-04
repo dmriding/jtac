@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use jtac_core::{Signer, Ts};
+use jtac_core::{Presence, Signer, Ts};
 use jtac_sign::{
     GitConfig, Identity, KeyRef, Namespace, Resolved, SignError, TRUST_CAP, Tool, Trust, Verified,
     confine, identity, resolve, sign, verify,
@@ -129,7 +129,7 @@ fn unknown(v: &Verified) -> &str {
 
 fn kind(v: &Verified) -> &'static str {
     match v {
-        Verified::Trusted => "trusted",
+        Verified::Trusted { .. } => "trusted",
         Verified::Unknown { .. } => "unknown",
         Verified::Invalid { .. } => "invalid",
     }
@@ -154,7 +154,9 @@ fn a_signed_root_verifies_as_trusted_when_the_trust_file_names_the_key() {
     ]);
     assert_eq!(
         check(&id, Some(&trust), Namespace::Root, MSG, &sig),
-        Verified::Trusted
+        Verified::Trusted {
+            presence: Presence::NoToken,
+        }
     );
 }
 
@@ -174,7 +176,9 @@ fn a_rewritten_body_and_a_wrong_namespace_both_fail_with_or_without_a_trust_file
     let lever = sign(&id, Namespace::Lever, MSG).unwrap();
     assert_eq!(
         check(&id, Some(&trust), Namespace::Lever, MSG, &lever),
-        Verified::Trusted
+        Verified::Trusted {
+            presence: Presence::NoToken,
+        }
     );
     assert_eq!(
         unknown(&check(&id, None, Namespace::Lever, MSG, &lever)),
@@ -535,7 +539,9 @@ fn a_named_trust_file_that_is_missing_a_link_a_directory_or_huge_is_an_error() {
     );
     assert_eq!(
         check(&id, Some(&trust), Namespace::Root, MSG, &sig),
-        Verified::Trusted
+        Verified::Trusted {
+            presence: Presence::NoToken,
+        }
     );
 }
 
@@ -570,7 +576,9 @@ fn a_public_key_file_signs_with_the_private_key_beside_it() {
     let trust = k.trust(&[("dev@example.com", "key", "")]);
     assert_eq!(
         check(&id, Some(&trust), Namespace::Root, MSG, &sig),
-        Verified::Trusted
+        Verified::Trusted {
+            presence: Presence::NoToken,
+        }
     );
 }
 
@@ -713,7 +721,9 @@ fn a_certificate_signs_and_is_trusted_through_its_authority_only() {
     let authority = k.trust(&[("dev@example.com", "ca", "cert-authority")]);
     assert_eq!(
         check(&cert, Some(&authority), Namespace::Root, MSG, &sig),
-        Verified::Trusted
+        Verified::Trusted {
+            presence: Presence::NoToken,
+        }
     );
     let key = k.id(KeyRef::File(k.path("key")));
     let plain_sig = sign(&key, Namespace::Root, MSG).unwrap();

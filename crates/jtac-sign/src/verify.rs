@@ -5,10 +5,11 @@ use std::io::Read as _;
 use std::path::Path;
 use std::process::Output;
 
-use jtac_core::{Signer, Ts};
+use jtac_core::{Presence, Signer, Ts};
 
 use crate::confine::{confine, unscoped};
-use crate::fingerprint::printed;
+use crate::fingerprint::{named, printed};
+use crate::presence::presence;
 use crate::tool::{failure, first_line};
 use crate::{Namespace, SignError, Tool};
 
@@ -19,7 +20,10 @@ pub const TRUST_CAP: u64 = 1 << 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verified {
     /// The signature holds and the trust file names the signer's key under its principal.
-    Trusted,
+    Trusted {
+        /// What the signature says of a person at the token, where the key is a token's.
+        presence: Presence,
+    },
     /// The signature holds, but no trust file named the key under that principal at `ts`.
     Unknown {
         /// No trust file, or what ssh-keygen said when it refused.
@@ -78,6 +82,7 @@ pub fn verify(
     if !out.status.success() {
         return Ok(invalid(&failure(&out)));
     }
+    let kind = named(&out.stdout);
     match printed(&out.stdout) {
         Some(found) if found == signer.fingerprint => {}
         Some(found) => return Ok(invalid(&format!("signed by another key, {found}"))),
@@ -120,7 +125,8 @@ pub fn verify(
     };
     let out = run(&trust)?;
     if out.status.success() {
-        return Ok(Verified::Trusted);
+        let presence = presence(kind.as_deref(), &signer.fingerprint, sig);
+        return Ok(Verified::Trusted { presence });
     }
     let why = Some(first_line(&out.stderr))
         .filter(|l| !l.is_empty())

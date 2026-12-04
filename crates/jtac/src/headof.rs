@@ -86,7 +86,7 @@ pub fn head_of(
     out.held = true;
     out.signer = Some(stored.root.signer.clone());
     out.trust = Some(match verified {
-        Verified::Trusted => "trusted",
+        Verified::Trusted { .. } => "trusted",
         Verified::Unknown { .. } => "unknown",
         Verified::Invalid { .. } => "invalid",
     });

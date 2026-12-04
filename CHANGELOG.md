@@ -55,6 +55,16 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   refusal names the git config entry that named the key, the command to run again, and
   ssh-keygen's last line, which says why; before, every one named `jtac.signingkey`, `jtac
   check`, and ssh-keygen's first line, a progress line when the signing itself failed.
+- (0.2.46) The presence flag (M24): a waiver signed by a hardware key counts only where its
+  signature carries the user-presence flag, read by jtac from the one armored block
+  ssh-keygen verified, since ssh-keygen checks the signature and not the flags. A key is a
+  token's where ssh-keygen names its type `ED25519-SK` or `ECDSA-SK`. Every reader that
+  judges a waiver withholds one without the flag as `no-presence`, and one whose flags it
+  cannot read as `flags-unread`: a signature type other than the two, text after the END
+  line, or a certificate. Waiver rows in `--json` gain `touched`, and text rows print
+  `(touched)` beside the signer. `jtac waive`'s note names the rule and the key to sign
+  with for each reason. Test signatures come from OpenSSH's test authenticator
+  through `crates/jtac/tests/fixtures/presence.sh`.
 
 ## [0.2.37] - 2026-11-19
 

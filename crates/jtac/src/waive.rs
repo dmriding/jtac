@@ -162,7 +162,7 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let text = if a.json {
         crate::render::json(&out)?
     } else {
-        render(&out)
+        render(&out, withheld.as_ref())
     };
     let path = store.lever_path(&lever);
     let shown = trust.shown.as_deref().unwrap_or_default();
@@ -205,7 +205,7 @@ fn expiry(now: Ts, given: Option<&str>) -> Option<Result<Ts, Refusal>> {
     Some(at.and_then(|at| Ts::from_timestamp(at).map_err(Refusal::internal)))
 }
 
-fn render(o: &WaiveOut) -> String {
+fn render(o: &WaiveOut, withheld: Option<&Withheld>) -> String {
     let mut s = String::new();
     let (what, mut next) = match &o.scope {
         Scope::Commit { commit, gate: None } => (
@@ -246,11 +246,9 @@ fn render(o: &WaiveOut) -> String {
             let _ = writeln!(s, "  expires none (covers one commit)");
         }
     }
-    if let Some(w) = &o.withheld {
+    if let (Some(w), Some(why)) = (&o.withheld, withheld) {
         let _ = writeln!(s, "  counts  no, at `check` and CI ({}: {})", w.code, w.why);
-        next = "sign it with a key the default branch's `.jtac/signers` names for \
-                jtac-lever-v1; the note below says how"
-            .to_owned();
+        next = format!("sign it with {}; the note below says how", advice(why).key);
     }
     if let Some(m) = &o.agent {
         let _ = writeln!(
@@ -266,21 +264,67 @@ fn short(commit: &GitOid) -> String {
     commit.hex()[..12].to_owned()
 }
 
-/// The stderr note for a waiver the default branch's file does not let its key sign; three
-/// parts, and it decides nothing (decision 72).
+/// What a withheld waiver's note says, by its reason: the rule, the key to sign with instead,
+/// and why signing again as before does not clear it. Exhaustive, so a new reason is given
+/// its own remedy or does not compile.
+struct Advice {
+    rule: &'static str,
+    key: &'static str,
+    who: &'static str,
+    stuck: &'static str,
+}
+
+fn advice(why: &Withheld) -> Advice {
+    match why {
+        Withheld::NoPresence => Advice {
+            rule: "A hardware key's waiver counts only with the token's user-presence flag, and \
+                   a key made with `no-touch-required` signs with nobody at the token",
+            key: "a hardware key that asks for a touch and that the default branch's \
+                  `.jtac/signers` names for jtac-lever-v1",
+            who: "a person at the token",
+            stuck: "Signing again with this key does not clear it: none of its signatures carry \
+                    the flag.",
+        },
+        Withheld::FlagsUnread => Advice {
+            rule: "jtac reads a hardware key's presence flag itself and withholds a signature \
+                   whose flags it cannot read, a certificate's among them",
+            key: "the token's own key, not a certificate, on a line of its own that the default \
+                  branch's `.jtac/signers` names for jtac-lever-v1",
+            who: "a person at the token",
+            stuck: "Signing again with a certificate does not clear it: its signature holds the \
+                    certificate, not the key ssh-keygen names.",
+        },
+        Withheld::NotPermitted
+        | Withheld::UnknownSigner
+        | Withheld::RootUntrusted
+        | Withheld::AfterUncovered(_) => Advice {
+            rule: "A waiver counts only where the default branch names its key for \
+                   `jtac-lever-v1`, so a key a session can use signs evidence and not overrides",
+            key: "a key the default branch's `.jtac/signers` names for jtac-lever-v1",
+            who: "a person holding an override key",
+            stuck: "Adding this key to `.jtac/signers` on this branch does not clear it: the gate \
+                    reads the file on {shown}.",
+        },
+    }
+}
+
+/// The stderr note for a waiver the gate will withhold; three parts by its reason, and it
+/// decides nothing (decision 72).
 fn not_counted(why: &Withheld, shown: &str, lever: &Path, again: &str) -> String {
+    let a = advice(why);
+    let stuck = a.stuck.replace("{shown}", shown);
     format!(
         "jtac: this waiver is kept, but `check` and the CI gate will not apply it ({}): {}, \
          under the `.jtac/signers` of {shown}.\n\
-         A waiver counts only where the default branch names its key for `jtac-lever-v1`, so a \
-         key a session can use signs evidence and not overrides (DESIGN.md section 15.3). This \
-         is a note, not a refusal: the waiver stays as a record.\n\
-         If a person holding an override key meant it, remove this one and sign it again with \
-         that key: `rm {}`, then `git config jtac.waivekey <that key's .pub file>`, then \
-         `{again}`. Adding this key to `.jtac/signers` on this branch does not clear it: the \
-         gate reads the file on {shown}.\n",
+         {} (DESIGN.md section 15.3). This is a note, not a refusal: the waiver stays as a \
+         record.\n\
+         If {} meant it, remove this one and sign it again with {}: `rm {}`, then `git config \
+         jtac.waivekey <that key's .pub file>`, then `{again}`. {stuck}\n",
         why.code(),
         why.why(),
+        a.rule,
+        a.who,
+        a.key,
         quoted(&lever.to_string_lossy(), "FILE"),
     )
 }
@@ -324,4 +368,63 @@ fn under_agent(marker: &str, sig: &Path) -> String {
          If no person asked for it, withdraw it before a verdict applies it: `rm {}`.\n",
         quoted(&sig.to_string_lossy(), "FILE")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jtac_core::GitOid;
+    use jtac_gate::Uncovered;
+
+    #[test]
+    fn the_note_says_what_why_and_the_next_command_for_every_reason_with_its_own_remedy() {
+        let first: GitOid = format!("sha1:{:040x}", 7).parse().unwrap();
+        let listed = |w: &Withheld| match w {
+            Withheld::RootUntrusted
+            | Withheld::AfterUncovered(_)
+            | Withheld::NotPermitted
+            | Withheld::UnknownSigner
+            | Withheld::NoPresence
+            | Withheld::FlagsUnread => {}
+        };
+        let every = [
+            Withheld::RootUntrusted,
+            Withheld::AfterUncovered(Uncovered { count: 1, first }),
+            Withheld::NotPermitted,
+            Withheld::UnknownSigner,
+            Withheld::NoPresence,
+            Withheld::FlagsUnread,
+        ];
+        let again = "jtac waive HEAD --reason mine";
+        for why in every {
+            listed(&why);
+            let note = not_counted(&why, "origin/main", Path::new("/w/lever.sig"), again);
+            let lines: Vec<&str> = note.lines().collect();
+            assert_eq!(lines.len(), 3, "{note}");
+            assert!(
+                lines[0].contains(&format!("({}): {}", why.code(), why.why())),
+                "{note}"
+            );
+            assert!(lines[1].contains("(DESIGN.md section 15.3)"), "{note}");
+            assert!(lines[2].contains("`rm /w/lever.sig`"), "{note}");
+            assert!(lines[2].contains(&format!("then `{again}`. ")), "{note}");
+            let presence = matches!(why, Withheld::NoPresence | Withheld::FlagsUnread);
+            assert_eq!(lines[1].contains("jtac-lever-v1"), !presence, "{note}");
+            assert!(
+                lines[2].contains("`.jtac/signers` names for jtac-lever-v1"),
+                "{note}"
+            );
+            assert_eq!(
+                lines[2].contains("hardware key that asks for a touch"),
+                why == Withheld::NoPresence,
+                "{note}"
+            );
+            assert_eq!(
+                lines[2].contains("not a certificate"),
+                why == Withheld::FlagsUnread,
+                "{note}"
+            );
+            assert!(!note.contains("{shown}"), "{note}");
+        }
+    }
 }

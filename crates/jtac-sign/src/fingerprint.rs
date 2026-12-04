@@ -15,9 +15,23 @@ pub(crate) fn listed(stdout: &[u8]) -> Option<String> {
 /// Whether an `ssh-keygen -l` line's type is a hardware token's: `(ED25519-SK)`, `(ECDSA-SK)`,
 /// or a certificate of one, `(ED25519-SK-CERT)`.
 pub(crate) fn token(stdout: &[u8]) -> bool {
-    fields(stdout)
-        .last()
-        .is_some_and(|t| t.ends_with("-SK)") || t.ends_with("-SK-CERT)"))
+    (fields(stdout).last())
+        .and_then(|t| t.strip_prefix('(')?.strip_suffix(')').map(is_token))
+        .unwrap_or(false)
+}
+
+/// The key type a `Good ... with <type> key <fp>` line names, `ED25519-SK`.
+pub(crate) fn named(stdout: &[u8]) -> Option<String> {
+    let fields = fields(stdout);
+    let [.., kind, key, _] = fields.as_slice() else {
+        return None;
+    };
+    (key == "key").then(|| kind.clone())
+}
+
+/// A type ssh-keygen gives a hardware token's key or a certificate of one.
+pub(crate) fn is_token(kind: &str) -> bool {
+    kind.ends_with("-SK") || kind.ends_with("-SK-CERT")
 }
 
 fn fields(stdout: &[u8]) -> Vec<String> {
@@ -51,6 +65,33 @@ mod tests {
             assert_eq!(listed(text.as_bytes()), None, "{text:?}");
         }
         assert_eq!(listed(good.as_bytes()), None);
+    }
+
+    #[test]
+    fn the_verified_keys_type_is_the_word_before_key_on_the_good_line() {
+        let rows = [
+            (
+                "Good \"jtac-lever-v1\" signature with ED25519-SK key {FP}\n",
+                Some("ED25519-SK"),
+            ),
+            (
+                "Good \"n\" signature for a@example.com with ECDSA-SK-CERT key {FP}\r\n",
+                Some("ECDSA-SK-CERT"),
+            ),
+            (
+                "Good \"n\" signature with ED25519 key {FP}\n",
+                Some("ED25519"),
+            ),
+            ("Good \"n\" signature with ED25519 {FP}\n", None),
+            ("key {FP}\n", None),
+            ("", None),
+        ];
+        for (line, want) in rows {
+            let line = line.replace("{FP}", FP);
+            assert_eq!(named(line.as_bytes()).as_deref(), want, "{line:?}");
+        }
+        assert!(is_token("ED25519-SK") && is_token("ECDSA-SK-CERT"));
+        assert!(!is_token("ED25519") && !is_token("RSA") && !is_token("SK"));
     }
 
     #[test]

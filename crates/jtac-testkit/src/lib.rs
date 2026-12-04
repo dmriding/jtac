@@ -153,6 +153,21 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// [`Repo::commit`] authored and committed at `date` (`<epoch> +0000`): a tree that is
+    /// the same bytes on every machine gives the same commit id.
+    pub fn commit_at(&self, message: &str, date: &str) -> String {
+        self.git(&["add", "-A"]);
+        let dated = [("GIT_AUTHOR_DATE", date), ("GIT_COMMITTER_DATE", date)];
+        let args = ["commit", "-q", "--no-gpg-sign", "-m", message];
+        let out = self.command_with("git", &args, &dated);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        self.git(&["rev-parse", "HEAD"])
+    }
+
     /// Plant `json` as `commit`'s root at its ref, signed with `key` in `namespace` unless
     /// `sig` is given verbatim.
     pub fn put_root(

@@ -433,7 +433,7 @@ impl Keeper<'_> {
         .map_err(|e| Refusal::verifier(&e))?;
         let ns = Namespace::CiRoot.as_str();
         Ok(match verified {
-            Verified::Trusted => None,
+            Verified::Trusted { .. } => None,
             Verified::Unknown { .. } if stored.root.signer.fingerprint == self.own.fingerprint => {
                 None
             }
@@ -608,7 +608,7 @@ fn named(
         &String::from_utf8_lossy(&stored.sig),
     )
     .map_err(|e| Refusal::verifier(&e))?;
-    if !matches!(verified, Verified::Trusted) {
+    if !matches!(verified, Verified::Trusted { .. }) {
         notes.push(format!(
             "the signing key is not named for namespace {} by {}: readers will see an unknown \
              signer's {}; a `.jtac/signers` line with `namespaces=\"{}\"` names it",

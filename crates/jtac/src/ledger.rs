@@ -327,7 +327,7 @@ impl Judge<'_> {
             )
             .map_err(|e| self.signers.refusal(self.command, &e))?;
             trust.push(match verified {
-                Verified::Trusted => WaiverTrust::Trusted,
+                Verified::Trusted { presence } => WaiverTrust::Trusted(presence),
                 Verified::Unknown { confined, .. } => WaiverTrust::refused(confined),
                 Verified::Invalid { what } => {
                     return Ok(Some(format!(
@@ -428,7 +428,7 @@ impl Judge<'_> {
         )
         .map_err(|e| self.signers.refusal(self.command, &e))?;
         fact.trust = match verified {
-            Verified::Trusted => Trust::Trusted,
+            Verified::Trusted { .. } => Trust::Trusted,
             Verified::Unknown { why, .. } => Trust::Unknown { why },
             Verified::Invalid { what } => {
                 return invalid(fact, format!("its signature does not hold: {what}"));

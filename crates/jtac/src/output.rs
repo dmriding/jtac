@@ -101,6 +101,9 @@ pub struct WaiverOut {
     pub expires: Option<Ts>,
     /// The agent-session marker it was written under, when one was set.
     pub agent: Option<String>,
+    /// A hardware key signed it with the user-presence flag (DESIGN.md section 15.3).
+    #[serde(default)]
+    pub touched: bool,
     /// Whether the reader that printed it counted it (DESIGN.md section 15.3).
     #[serde(default = "counted")]
     pub counted: bool,
@@ -117,7 +120,8 @@ fn counted() -> bool {
 /// A reader's reason for withholding a waiver.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WithheldOut {
-    /// Stable: `root-untrusted`, `after-uncovered`, `not-permitted`, `unknown-signer`.
+    /// Stable: `root-untrusted`, `after-uncovered`, `not-permitted`, `unknown-signer`,
+    /// `no-presence`, `flags-unread`.
     pub code: String,
     /// In words.
     pub why: String,
@@ -136,6 +140,7 @@ impl WaiverOut {
             reason: b.reason.clone(),
             expires: b.expires,
             agent: b.agent.clone(),
+            touched: jtac_sign::touched(&l.sig, &b.signer.fingerprint),
             counted: true,
             withheld: None,
         })
@@ -164,7 +169,7 @@ impl WaiverOut {
         ))
     }
 
-    /// One line: scope, signer, marker, reason, every word through [`plain`].
+    /// One line: scope, signer, `touched`, marker, reason, every word through [`plain`].
     pub fn line(&self) -> String {
         let scope = match &self.scope {
             Scope::Commit { commit, gate: None } => format!("commit {}", commit.hex()),
@@ -177,8 +182,9 @@ impl WaiverOut {
         let agent = self.agent.as_deref().map_or(String::new(), |m| {
             format!(" under agent session {}", plain(m))
         });
+        let touched = if self.touched { " (touched)" } else { "" };
         format!(
-            "{scope} by {}{agent}: {}",
+            "{scope} by {}{touched}{agent}: {}",
             plain(&self.principal),
             plain(&self.reason)
         )
@@ -315,6 +321,7 @@ mod tests {
             reason: "r\tr".into(),
             expires: None,
             agent: Some("M\x7f".into()),
+            touched: false,
             counted: true,
             withheld: None,
         };
@@ -323,6 +330,11 @@ mod tests {
         assert_eq!(
             line,
             "JT-X  under src [2K by a b under agent session M : r r"
+        );
+        let touched = WaiverOut { touched: true, ..w }.line();
+        assert_eq!(
+            touched,
+            "JT-X  under src [2K by a b (touched) under agent session M : r r"
         );
     }
 }
