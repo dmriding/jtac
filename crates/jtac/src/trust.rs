@@ -44,12 +44,18 @@ impl Signers {
     pub fn at(repo: &Path, commit: &Head, shown: &str) -> Result<Self, Refusal> {
         let shown = shown.to_owned();
         match blob_at(repo, commit, TRUST_PATH) {
-            Ok(Some((_, bytes))) if bytes.len() as u64 > TRUST_CAP => {
-                Err(Refusal::trust(&shown, "larger than the trust file cap"))
-            }
+            Ok(Some((_, bytes))) if bytes.len() as u64 > TRUST_CAP => Err(Refusal::trust(
+                &shown,
+                &commit.commit.hex(),
+                "larger than the trust file cap",
+            )),
             Ok(Some((_, bytes))) => Ok(Self::Tree { shown, bytes }),
             Ok(None) => Ok(Self::None { shown }),
-            Err(RepoError::NotAFile { .. }) => Err(Refusal::trust(&shown, "not a regular file")),
+            Err(RepoError::NotAFile { .. }) => Err(Refusal::trust(
+                &shown,
+                &commit.commit.hex(),
+                "not a regular file",
+            )),
             Err(RepoError::Missing { id, .. }) => Err(Refusal::trust_missing(&shown, &id)),
             Err(e) => Err(Refusal::repository(&e)),
         }

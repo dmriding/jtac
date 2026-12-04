@@ -67,39 +67,45 @@ pub fn unscoped(trust: &[u8]) -> Vec<u8> {
         if i > 0 {
             out.push(b'\n');
         }
-        match unscope(&String::from_utf8_lossy(line)) {
-            Some(kept) => out.extend_from_slice(kept.as_bytes()),
+        match unscope(line) {
+            Some(kept) => out.extend_from_slice(&kept),
             None => out.extend_from_slice(line),
         }
     }
     out
 }
 
-/// The line without its `namespaces` option; `None` where it has none or does not parse. A
-/// line that is not UTF-8 is read lossily, as `confine` reads it.
-fn unscope(line: &str) -> Option<String> {
+/// The line without its `namespaces` option; `None` where it has none or does not parse.
+/// Every separator is ASCII, so the line is parsed with each other byte standing for one
+/// character and cut on its raw bytes: no decoding of jtac's reaches ssh-keygen.
+fn unscope(raw: &[u8]) -> Option<Vec<u8>> {
+    let line: String = (raw.iter())
+        .map(|&b| if b.is_ascii() { char::from(b) } else { '~' })
+        .collect();
     let body = line.trim_start_matches(SPACE);
     if body.is_empty() || body.starts_with('#') {
         return None;
     }
     let rest = past_principals(body)?;
     let options = options_token(rest).filter(|o| !is_key_type(o))?;
-    let is_ns = |o: &&str| {
-        o.split_once('=')
-            .is_some_and(|(n, _)| n.eq_ignore_ascii_case("namespaces"))
-    };
-    let kept: Vec<&str> = split_outside_quotes(options, ',')
-        .filter(|o| !is_ns(o))
-        .collect();
-    if split_outside_quotes(options, ',').count() == kept.len() {
-        return None;
+    let start = line.len() - rest.len();
+    let (mut at, mut kept, mut cut) = (start, Vec::new(), false);
+    for opt in split_outside_quotes(options, ',') {
+        match opt.split_once('=') {
+            Some((name, _)) if name.eq_ignore_ascii_case("namespaces") => cut = true,
+            _ => kept.push(&raw[at..at + opt.len()]),
+        }
+        at += opt.len() + 1;
     }
-    let head = &line[..line.len() - rest.len()];
     let tail = &rest[options.len()..];
-    Some(match kept.is_empty() {
-        true => format!("{head}{}", tail.trim_start_matches(SPACE)),
-        false => format!("{head}{}{tail}", kept.join(",")),
-    })
+    let tail = match kept.is_empty() {
+        true => tail.trim_start_matches(SPACE),
+        false => tail,
+    };
+    let mut out = raw[..start].to_vec();
+    out.extend(kept.join(&b','));
+    out.extend_from_slice(&raw[line.len() - tail.len()..]);
+    cut.then_some(out)
 }
 
 /// What follows the principals field; `None` for a line with nothing after it or an unmatched
@@ -218,8 +224,19 @@ mod tests {
                 "{name}"
             );
         }
-        let lossy = unscoped(b"d namespaces=\"x\" ssh-ed25519 AAAA caf\xe9\n");
-        assert_eq!(lossy, "d ssh-ed25519 AAAA caf\u{fffd}\n".as_bytes());
+        let raw: [(&[u8], &[u8]); 2] = [
+            (
+                b"d namespaces=\"x\" ssh-ed25519 AAAA caf\xe9\n",
+                b"d ssh-ed25519 AAAA caf\xe9\n",
+            ),
+            (
+                b"caf\xc3* namespaces=\"\xe9\",cert-authority ssh-ed25519 AAAA",
+                b"caf\xc3* cert-authority ssh-ed25519 AAAA",
+            ),
+        ];
+        for (line, want) in raw {
+            assert_eq!(unscoped(line), want, "{}", String::from_utf8_lossy(line));
+        }
     }
 
     #[test]

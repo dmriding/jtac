@@ -578,9 +578,9 @@ impl Refusal {
         )
     }
 
-    /// `.jtac/signers` in the tree of `shown`, the commit as the command named it, is not a
+    /// `.jtac/signers` in the tree of `commit`, `shown` as the command named it, is not a
     /// readable trust file.
-    pub fn trust(shown: &str, what: &str) -> Self {
+    pub fn trust(shown: &str, commit: &str, what: &str) -> Self {
         let shown = quoted(shown, "<rev>");
         Self::new(
             format!("`{TRUST_PATH}` at {shown} is {what}."),
@@ -588,7 +588,7 @@ impl Refusal {
              there cannot change who is trusted; a file that cannot be read must not read as \
              empty trust.",
             format!(
-                "Run `git show {shown}:{TRUST_PATH}` to see what is there; the branch it came \
+                "Run `git show {commit}:{TRUST_PATH}` to see what is there; the branch it came \
                  from takes a plain file under {TRUST_CAP} bytes in its place, and a jtac \
                  command that takes `--signers FILE` reads a file of your own instead."
             ),
@@ -851,7 +851,7 @@ mod tests {
                 },
             ),
             Refusal::no_upstream(),
-            Refusal::trust("origin/main", "not a regular file"),
+            Refusal::trust("origin/main", "0123456789ab", "not a regular file"),
             Refusal::trust_missing("origin/main", "abc123"),
             Refusal::from_self("HEAD\nnegotiation: forged", "main"),
             Refusal::from_base("main", "abc", "x\nnegotiation: forged"),
@@ -873,11 +873,22 @@ mod tests {
         assert!(Refusal::repository(&link).how.contains("`x`"));
         let at = Refusal::trust_missing("origin/main", "abc123");
         assert!(at.what.contains("at origin/main") && at.how.contains("git fetch origin abc123"));
-        let tag = Refusal::trust("v1.0", "x");
+        let old = Refusal::trust("the old tip 0123456789ab", "0123456789ab", "x");
         assert!(
-            tag.what.contains("at v1.0 is x") && tag.how.contains("git show v1.0:.jtac/signers")
+            old.what.contains("the old tip 0123456789ab' is x"),
+            "{}",
+            old.what
         );
-        assert!(Refusal::trust("a\nb", "x").what.contains("at <rev> is x"));
+        assert!(
+            old.how.contains("`git show 0123456789ab:.jtac/signers`"),
+            "{}",
+            old.how
+        );
+        assert!(
+            Refusal::trust("a\nb", "0123", "x")
+                .what
+                .contains("at <rev> is x")
+        );
         let shallow = RepoError::Shallow { what: "x".into() };
         assert!(Refusal::repository(&shallow).how.contains("--unshallow"));
         let (path, id) = ("x".to_owned(), "abc123".to_owned());
