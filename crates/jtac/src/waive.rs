@@ -108,9 +108,12 @@ pub fn waive(a: &WaiveArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let loaded = policy::load(&repo, &head)?;
     let again = again(a);
     let id = identity::waiver(&repo, &again)?;
-    if id.token_file {
-        return Err(Refusal::waive_token_file(&id, &again));
-    }
+    let id = match id.hardware {
+        true => (id.agent_only())
+            .map_err(|e| Refusal::sign(&e, id.from, &again))?
+            .ok_or_else(|| Refusal::waive_token_file(&id, &again))?,
+        false => id,
+    };
     let marker = agent::here();
     let node = Node {
         tree,
@@ -283,7 +286,7 @@ fn not_counted(why: &Withheld, shown: &str, lever: &Path, again: &str) -> String
 }
 
 impl Refusal {
-    /// The key `waive` would sign with is a hardware key named by its handle file.
+    /// The key `waive` would sign with is a hardware key named by a file without `.pub`.
     fn waive_token_file(id: &jtac_sign::Identity, again: &str) -> Self {
         let path = match &id.key {
             jtac_sign::KeyRef::File(p) => p.to_string_lossy().into_owned(),
@@ -292,17 +295,19 @@ impl Refusal {
         let file = quoted(&path, "<key file>");
         crate::init::ask(
             format!(
-                "`{}` names {file}, a hardware key's file; `jtac waive` signs with a hardware key \
-                 only through the agent.",
+                "`{}` names {file}, a hardware key's file that is not its `.pub`; `jtac waive` \
+                 signs with a hardware key only through the agent.",
                 id.from
             ),
             "From its file ssh-keygen asks for the touch on the stderr jtac captures, so the \
              holder sees a wait with no word, and reads a PIN from the stdin that carries the \
              waiver (DESIGN.md section 15.3, decision 73).",
             format!(
-                "Run `ssh-add {file}`, then `git config {} {}`, then `{again}`.",
-                id.from,
-                quoted(&format!("{path}.pub"), "<key file>.pub")
+                "Run `ssh-add {file}`, then name its public half: `git config {from} {}` where \
+                 that file exists, else `git config {from} 'key::<its line from ssh-add -L>'`; \
+                 then `{again}`.",
+                quoted(&format!("{path}.pub"), "<key file>.pub"),
+                from = id.from,
             ),
         )
     }

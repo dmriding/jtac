@@ -21,10 +21,8 @@ pub struct Identity {
     pub tool: Tool,
     /// The git config entry that named the key.
     pub from: &'static str,
-    /// A hardware token's key named by a file that is not its `.pub`: ssh-keygen would load
-    /// the handle itself, ask for a touch on the stderr jtac captures, and read a PIN from the
-    /// stdin that carries the message, so `waive` refuses it (decision 73).
-    pub token_file: bool,
+    /// The key lives in a hardware token, read off its `ssh-keygen -l` type.
+    pub hardware: bool,
 }
 
 /// Ask `ssh-keygen -l` for the fingerprint (DESIGN.md section 11.8). A leading `~` in a path
@@ -57,7 +55,7 @@ pub fn identity(r: Resolved) -> Result<Identity, SignError> {
         path: named,
         what: "ssh-keygen -l printed no fingerprint".into(),
     })?;
-    let token_file = token(&out) && matches!(&key, KeyRef::File(p) if !public(p));
+    let hardware = token(&out);
     Ok(Identity {
         key,
         signer: Signer {
@@ -66,18 +64,31 @@ pub fn identity(r: Resolved) -> Result<Identity, SignError> {
         },
         tool,
         from: r.from,
-        token_file,
+        hardware,
     })
 }
 
-/// A token key's `.pub` file starts with its type; anything else, unreadable included, is
-/// taken for the handle (`a_hardware_key_named_by_its_handle_file_is_a_token_file`).
-fn public(path: &Path) -> bool {
-    use std::io::Read as _;
-    let mut head = [0u8; 3];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok_and(|()| &head == b"sk-")
+impl Identity {
+    /// The same key as ssh-keygen sees a `key::` line: a temp `.pub` copy of its public file,
+    /// beside which there is no private file, so `-Y sign` signs through the agent or fails on
+    /// every OpenSSH, where `-U` holds from 9.1 alone. ssh-keygen reads a private file beside a
+    /// path by its `.pub` suffix, so a path without one is `None`: it may be the handle itself
+    /// (`a_hardware_key_signs_through_the_agent_alone_whatever_file_names_it`).
+    pub fn agent_only(&self) -> Result<Option<Self>, SignError> {
+        let path = match &self.key {
+            KeyRef::Literal(_) => return Ok(Some(self.clone())),
+            KeyRef::File(path) if path.extension().is_some_and(|e| e == "pub") => path,
+            KeyRef::File(_) => return Ok(None),
+        };
+        let text = std::fs::read_to_string(path).map_err(|e| SignError::Key {
+            path: path.clone(),
+            what: e.to_string(),
+        })?;
+        Ok(Some(Self {
+            key: KeyRef::Literal(text.trim_end().to_owned()),
+            ..self.clone()
+        }))
+    }
 }
 
 /// The ssh-keygen a verifier runs: `gpg.ssh.program` as [`resolve`](crate::resolve) reads it,

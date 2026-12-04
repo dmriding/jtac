@@ -12,9 +12,12 @@ pub(crate) fn listed(stdout: &[u8]) -> Option<String> {
     sha256(fields.get(1))
 }
 
-/// Whether an `ssh-keygen -l` line's type is a hardware token's: `(ED25519-SK)`, `(ECDSA-SK)`.
+/// Whether an `ssh-keygen -l` line's type is a hardware token's: `(ED25519-SK)`, `(ECDSA-SK)`,
+/// or a certificate of one, `(ED25519-SK-CERT)`.
 pub(crate) fn token(stdout: &[u8]) -> bool {
-    fields(stdout).last().is_some_and(|t| t.ends_with("-SK)"))
+    fields(stdout)
+        .last()
+        .is_some_and(|t| t.ends_with("-SK)") || t.ends_with("-SK-CERT)"))
 }
 
 fn fields(stdout: &[u8]) -> Vec<String> {
@@ -57,7 +60,8 @@ mod tests {
             ("256 {FP} dev@example.com (ECDSA-SK)\r\n", true),
             ("256 {FP} no comment (ED25519)\n", false),
             ("256 {FP} (ED25519-SK) in a comment (ED25519)\n", false),
-            ("256 {FP} a (ED25519-SK-CERT)\n", false),
+            ("256 {FP} a (ED25519-SK-CERT)\n", true),
+            ("256 {FP} a (ED25519-CERT)\n", false),
             ("", false),
         ];
         for (line, want) in rows {

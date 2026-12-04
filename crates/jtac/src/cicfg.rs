@@ -390,7 +390,7 @@ mod tests {
             },
             tool: jtac_sign::Tool::new("ssh-keygen"),
             from: "jtac.signingkey",
-            token_file: false,
+            hardware: false,
         };
         let rows = [
             Refusal::init_no_forge("gitlab"),

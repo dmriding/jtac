@@ -26,7 +26,8 @@ pub struct GitConfig {
 pub enum KeyRef {
     /// A private key file, or a public key file whose private half is in the agent.
     File(PathBuf),
-    /// A public key line, after `key::` or bare from `ssh-`; the private half is in the agent.
+    /// A public key line, after `key::` or bare from `ssh-`, or a public file's text
+    /// (`Identity::agent_only`); the private half is in the agent.
     Literal(String),
 }
 

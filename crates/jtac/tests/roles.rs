@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use jtac_core::{Action, Body, GitOid, LeverBody, Node, Scope, Sha256Digest, Signer};
-use jtac_testkit::{Repo, TOKEN};
+use jtac_testkit::{Repo, TOKEN, TOKEN_PUB};
 use serde_json::Value;
 
 fn me() -> String {
@@ -343,27 +343,47 @@ fn waive_ci_on_a_merge_from_before_the_narrowing_reads_the_narrowing() {
     assert!(ran.stderr.contains(&again), "{}", ran.stderr);
 }
 
-/// A hardware key named by its handle file would ask for its touch where nobody sees it.
+/// A hardware key signs a waiver through the agent alone: named by its handle, `waive`
+/// refuses and names `ssh-add`; named by its `.pub` with the handle beside it and the agent
+/// empty (the test kit passes no `SSH_AUTH_SOCK`), signing fails without reaching the handle.
+/// Neither keeps a waiver.
 #[test]
-fn waive_refuses_a_hardware_key_named_by_its_handle_file_and_names_ssh_add() {
+fn waive_signs_with_a_hardware_key_only_through_the_agent_and_names_ssh_add() {
     let t = team(confined);
     let handle = t.repo.path().join(".git").join("token");
     std::fs::write(&handle, TOKEN).unwrap();
-    let path = handle.to_string_lossy().replace('\\', "/");
-    t.repo.git(&["config", "jtac.waivekey", &path]);
+    std::fs::write(handle.with_extension("pub"), format!("{TOKEN_PUB}\n")).unwrap();
     t.remove_test();
-    let out = t
-        .repo
-        .command(&me(), &["waive", "HEAD", "--reason", "mine"]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{stderr}");
-    for part in [
-        "`jtac.waivekey` names ",
-        "a hardware key's file",
-        "Run `ssh-add ",
-        ".pub`, then `jtac waive HEAD --reason mine`.",
-    ] {
-        assert!(stderr.contains(part), "{part:?}: {stderr}");
+    let rows = [
+        (
+            "",
+            &[
+                "`jtac.waivekey` names ",
+                "a hardware key's file that is not its `.pub`",
+                "Run `ssh-add ",
+                "key::<its line from ssh-add -L>'`; then `jtac waive HEAD --reason mine`.",
+            ][..],
+        ),
+        (
+            ".pub",
+            &[
+                "cannot sign",
+                "`git config jtac.waivekey`",
+                "`ssh-add <key>`",
+            ],
+        ),
+    ];
+    for (suffix, parts) in rows {
+        let path = format!("{}{suffix}", handle.to_string_lossy().replace('\\', "/"));
+        t.repo.git(&["config", "jtac.waivekey", &path]);
+        let out = t
+            .repo
+            .command(&me(), &["waive", "HEAD", "--reason", "mine"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{suffix:?}: {stderr}");
+        for part in parts {
+            assert!(stderr.contains(part), "{suffix:?} {part:?}: {stderr}");
+        }
     }
     let (_, s) = json(&t.repo, &["status", "--json"]);
     assert_eq!(s["withheld_waivers"], serde_json::json!([]), "{s}");

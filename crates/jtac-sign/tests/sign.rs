@@ -646,8 +646,12 @@ fn the_fingerprint_is_the_same_for_a_private_public_or_certificate_key() {
     );
 }
 
+/// ssh-keygen loads the file beside a `.pub` path when the agent lacks the key, which for a
+/// hardware key is its handle: a touch asked on the stderr jtac captures. The agent-only copy
+/// is a `key::` line, which `a_literal_key_in_either_git_spelling_not_in_the_agent_fails_at_once`
+/// holds to the agent.
 #[test]
-fn a_hardware_key_named_by_its_handle_file_is_a_token_file() {
+fn a_hardware_key_signs_through_the_agent_alone_whatever_file_names_it() {
     let k = Keys::new();
     std::fs::write(k.path("token"), TOKEN).unwrap();
     std::fs::write(
@@ -655,21 +659,45 @@ fn a_hardware_key_named_by_its_handle_file_is_a_token_file() {
         format!("{TOKEN_PUB} dev@example.com\n"),
     )
     .unwrap();
+    std::fs::write(k.path("noted.pub"), format!("# my token\n{TOKEN_PUB}\n")).unwrap();
     let handle = k.id(KeyRef::File(k.path("token")));
-    assert!(handle.token_file);
-    assert_eq!(handle.from, "jtac.signingkey");
-    std::fs::remove_file(k.path("token.pub")).unwrap();
-    assert!(
-        k.id(KeyRef::File(k.path("token"))).token_file,
-        "no .pub beside it"
-    );
-    std::fs::write(k.path("token.pub"), format!("{TOKEN_PUB}\n")).unwrap();
-    let public = k.id(KeyRef::File(k.path("token.pub")));
-    assert!(!public.token_file);
-    assert_eq!(public.signer, handle.signer);
-    assert!(!k.id(KeyRef::Literal(TOKEN_PUB.into())).token_file);
-    assert!(!k.id(KeyRef::File(k.path("key"))).token_file);
-    assert!(!k.id(KeyRef::File(k.path("key.pub"))).token_file);
+    assert!(handle.hardware);
+    assert_eq!(handle.agent_only().unwrap(), None);
+    for name in ["token.pub", "noted.pub"] {
+        let named = k.id(KeyRef::File(k.path(name)));
+        assert!(named.hardware, "{name}");
+        let agent = named.agent_only().unwrap().unwrap();
+        assert!(
+            matches!(&agent.key, KeyRef::Literal(t) if t.contains(TOKEN_PUB)),
+            "{name}"
+        );
+        assert_eq!(agent.signer, handle.signer, "{name}");
+        let started = Instant::now();
+        assert!(sign(&agent, Namespace::Lever, MSG).is_err(), "{name}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{name}");
+    }
+    let literal = k.id(KeyRef::Literal(TOKEN_PUB.into()));
+    assert_eq!(literal.agent_only().unwrap(), Some(literal.clone()));
+    assert!(!k.id(KeyRef::File(k.path("key"))).hardware);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(k.path("token"), private).unwrap();
+        let out = Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-P", "", "-n", "jtac-lever-v1", "-f"])
+            .arg(k.path("token.pub"))
+            .arg(k.path("token.pub"))
+            .env_remove("SSH_AUTH_SOCK")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("presence"),
+            "the handle was not reached: {stderr}"
+        );
+    }
 }
 
 #[test]
