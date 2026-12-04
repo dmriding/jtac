@@ -143,12 +143,14 @@ impl Team {
     }
 
     /// `jtac waive` with `args`, signed by `key` as `email`; the dev key back after.
-    fn waive_as(&self, key: &Path, email: &str, args: &[&str]) {
+    fn waive_as(&self, key: &Path, email: &str, args: &[&str]) -> Ran {
         use_key(&self.repo, key, email);
         let mut all = vec!["waive"];
         all.extend(args);
-        ok(&self.repo, &all);
+        let ran = jtac(&self.repo, &all);
+        assert_eq!(ran.code, 0, "{all:?}: {}", ran.stdout);
         use_key(&self.repo, &self.dev, "dev@example.com");
+        ran
     }
 }
 
@@ -471,7 +473,11 @@ fn a_signers_file_that_does_not_name_a_contributors_key_withholds_its_waiver_as_
 fn with_no_signers_file_on_the_default_branch_or_no_default_branch_waivers_apply_as_before() {
     let t = team(|_| None);
     t.remove_test();
-    t.waive_as(&t.other, "other@example.com", &["HEAD", "--reason", "mine"]);
+    let args = ["HEAD", "--reason", "mine", "--json"];
+    let ran = t.waive_as(&t.other, "other@example.com", &args);
+    let w: Value = serde_json::from_str(&ran.stdout).unwrap();
+    assert_eq!(w["counted"], true, "{w}");
+    assert!(ran.stderr.is_empty(), "{}", ran.stderr);
     let (exit, v) = json(&t.repo, &["check", "--preview", "--json"]);
     assert_eq!(exit, 0, "{v}");
     assert_eq!(v["waivers"][0]["counted"], true);

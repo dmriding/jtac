@@ -265,10 +265,12 @@ To keep overrides on a key an agent's session cannot use, confine the key that
 signs roots and name an override key for `jtac waive` alone:
 
 ```sh
-git config jtac.waivekey ~/.ssh/id_override.pub   # in the agent; ssh-add -c asks you per use
+git config jtac.waivekey ~/.ssh/id_override.pub
 ```
 
-`jtac waive` keeps a waiver whatever key signs it, and says on stderr when
+The name alone locks nothing: a key file the session can read signs without
+asking. The lock is a hardware key that asks for a touch, or a key added with
+`ssh-add -c` whose private file the session cannot read. `jtac waive` keeps a waiver whatever key signs it, and says on stderr when
 `check` will not apply it. `DESIGN.md` section 15.3 has the rule.
 
 **What a v0.1 root proves.** That a holder of the signing key ran this gate
