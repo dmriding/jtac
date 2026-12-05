@@ -26,7 +26,7 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 thiserror = "2.0.21"
 
 [dev-dependencies]
-base64 = "0.22.1"
+base64 = "0.23.1"
 jtac-testkit = { workspace = true }
 
 [lints]
