@@ -65,8 +65,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   `(touched)` beside the signer. `jtac waive`'s note names the rule and the key to sign
   with for each reason. Test signatures come from OpenSSH's test authenticator
   through `crates/jtac/tests/fixtures/presence.sh`.
-- (0.2.47) Dependencies: base64 0.23.1, jiff 1.1.0, process-wrap 11.0.0, sha2 0.11.3,
-  shuck-ast and shuck-parser 0.2.12.
+- (0.2.47) Dependencies: base64 0.23.1, jiff 1.1.0, process-wrap 11.0.0, serde 1.0.230,
+  sha2 0.11.3, shuck-ast and shuck-parser 0.2.12.
 
 ## [0.2.37] - 2026-11-19
 
