@@ -305,7 +305,7 @@ dependencies = [
 
 [[package]]
 name = "jtac"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "base64",
  "clap",
@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-checks"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "jtac-core",
  "jtac-policy",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-core"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "hex",
  "jiff",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-gate"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "jtac-core",
  "shuck-ast",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-policy"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "globset",
  "jtac-core",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-sign"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "base64",
  "jtac-core",
@@ -385,7 +385,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-store"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "jtac-checks",
  "jtac-core",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "jtac-testkit"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "tempfile",
 ]

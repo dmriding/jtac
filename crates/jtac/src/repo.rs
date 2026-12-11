@@ -12,6 +12,8 @@ use jtac_core::GitOid;
 use jtac_store::{StoreError, git_objects};
 use serde::{Deserialize, Serialize};
 
+use crate::wire::claude;
+
 /// HEAD as the verdict names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Head {
@@ -200,7 +202,9 @@ fn resolve(repo: &Path, format: &str, spec: &str) -> Result<GitOid, RepoError> {
 /// Why the work tree is not HEAD's tree, or `None`. `git status` alone is not enough: an
 /// index entry marked skip-worktree or assume-unchanged hides a modified file from it, and
 /// `info/exclude` or `core.excludesFile` hides an untracked one, neither of which the tree
-/// under test carries (`a_tree_that_status_calls_clean_can_still_differ_from_head`).
+/// under test carries (`a_tree_that_status_calls_clean_can_still_differ_from_head`). The one
+/// file init hides itself is no difference
+/// (`the_settings_file_init_hides_leaves_the_tree_clean_for_check`).
 pub fn dirty(repo: &Path) -> Result<Option<String>, RepoError> {
     let out = git(
         repo,
@@ -230,7 +234,8 @@ pub fn dirty(repo: &Path) -> Result<Option<String>, RepoError> {
         repo,
         &["ls-files", "-o", "-z", "--exclude-per-directory=.gitignore"],
     )?;
-    Ok(others.split(|b| *b == 0).find(|e| !e.is_empty()).map(|e| {
+    let own = |e: &[u8]| e.is_empty() || e == claude::SETTINGS.as_bytes();
+    Ok(others.split(|b| *b == 0).find(|e| !own(e)).map(|e| {
         format!(
             "`{}` is untracked and hidden by a local exclude, not by `.gitignore`",
             String::from_utf8_lossy(e)

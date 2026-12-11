@@ -11,6 +11,7 @@ use jtac_store::Store;
 use serde::Serialize;
 
 use crate::check::WAIVERS_LOST;
+use crate::hookfile::{self, Met};
 use crate::output::WaiverOut;
 use crate::refuse::Refusal;
 use crate::{Printed, chain, coverage, repo, state, update};
@@ -39,7 +40,7 @@ pub struct StatusOut {
     /// Stored waivers in scope at HEAD that `check` would withhold, with why (DESIGN.md
     /// section 15.3).
     pub withheld_waivers: Vec<WaiverOut>,
-    /// The last verdict, when a check has run in this clone.
+    /// The last verdict, when a check has run in this work tree.
     pub last: Option<Last>,
     /// What could not be read, such as a `state.json` another version wrote.
     pub notes: Vec<String>,
@@ -133,6 +134,7 @@ pub fn status(cwd: &Path, json: bool) -> Result<Printed, Refusal> {
     };
     let now = Ts::from_timestamp(jiff::Timestamp::now()).map_err(Refusal::internal)?;
     let mut notes = g.tip.notes;
+    notes.extend(unhooked(&repo));
     let stored = crate::lever::judged(&repo, &store, now, &mut notes)?;
     if stored.unnamed {
         let unnamed = repo::unnamed(&repo).map_err(|e| Refusal::repository(&e))?;
@@ -182,6 +184,24 @@ pub fn status(cwd: &Path, json: bool) -> Result<Printed, Refusal> {
         render(&out)
     };
     Ok(Printed::verdict(text, out.pass))
+}
+
+/// Why the decision may not be what a push meets: it is the hook's, and this clone runs no
+/// hook or one jtac cannot vouch for (`status_says_when_no_hook_of_jtacs_meets_a_push`).
+fn unhooked(repo: &Path) -> Option<String> {
+    match hookfile::met(repo) {
+        Ok(Met::Jtac) => None,
+        Ok(Met::Foreign) => Some(
+            "the pre-push hook is not jtac's and was not read, so this holds only where it runs \
+             jtac"
+                .to_owned(),
+        ),
+        Ok(Met::Nothing) => Some(
+            "no pre-push hook runs in this clone, so nothing refuses a push: run `jtac init`"
+                .to_owned(),
+        ),
+        Err(r) => Some(r.what),
+    }
 }
 
 fn render(o: &StatusOut) -> String {
@@ -261,7 +281,7 @@ fn render(o: &StatusOut) -> String {
             );
         }
         None => {
-            let _ = writeln!(s, "  last    no check has run in this clone");
+            let _ = writeln!(s, "  last    no check has run in this work tree");
         }
     }
     s

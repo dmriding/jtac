@@ -11,6 +11,7 @@ use jtac_gate::{Decision, History, Pass, Refuse};
 use jtac_sign::Tool;
 use jtac_store::Store;
 
+use crate::hookfile::{self, Met};
 use crate::refuse::Refusal;
 use crate::rootpush::{GUARD, Range};
 use crate::{coverage, repo, rootpush, update};
@@ -104,6 +105,13 @@ fn unsets(key: &str, origins: &str, root: &Path) -> String {
     seen.join(" and ")
 }
 
+/// What a hook jtac did not write is told when no byte reached jtac: git had nothing to push,
+/// or the hook read the ref lines first, which no push may hide
+/// (`a_hook_that_reads_the_ref_lines_first_is_told_nothing_was_judged`).
+const UNJUDGED: &str = "jtac: note: nothing was judged: the pre-push hook here is not jtac's and \
+                        passed on no ref line. If this push moves a ref, the hook read the lines \
+                        first: run `jtac init` for the lines that share them\n";
+
 /// Where a refused ref was going, for the message.
 struct At<'a> {
     remote: &'a str,
@@ -135,7 +143,10 @@ fn judge(
         return Err(Refusal::mirror(remote, &how));
     }
     if lines.is_empty() {
-        return Ok((String::new(), 0));
+        let shared =
+            !stdin.is_empty() || matches!(hookfile::met(&repo), Ok(Met::Jtac | Met::Nothing));
+        let said = if shared { "" } else { UNJUDGED };
+        return Ok((said.to_owned(), 0));
     }
     if let Some(path) = repo::grafted(&repo).map_err(|e| Refusal::repository(&e))? {
         return Err(Refusal::grafted(&path));
