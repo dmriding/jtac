@@ -183,8 +183,8 @@ fn apply(p: &Plan, dry: bool) -> Result<InitOutput, Refusal> {
         Install::Foreign => {
             out.kept("hook", format!("pre-push hook {hook} (yours, unread)"));
             out.notes.push(
-                "the pre-push hook is not jtac's and was not read: the exec line you added \
-                 is the gate only where the script reaches it; `git push` of a commit with \
+                "the pre-push hook is not jtac's and was not read: the lines you added are \
+                 the gate only where the script reaches them; `git push` of a commit with \
                  no root must be refused"
                     .to_owned(),
             );
@@ -467,7 +467,7 @@ mod tests {
         assert!(
             foreign
                 .how
-                .contains("exec '/workspace/bin/jtac' hook pre-push \"$@\"")
+                .contains("| '/workspace/bin/jtac' hook pre-push \"$@\" || exit 1\n")
         );
         assert!(
             Refusal::init_no_email()

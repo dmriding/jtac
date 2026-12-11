@@ -390,7 +390,7 @@ impl Refusal {
     /// `why` before any check.
     pub fn no_state() -> Self {
         Self::new(
-            "no verdict has been recorded in this clone.",
+            "no verdict has been recorded in this work tree.",
             "`jtac why` explains the last `jtac check`; nothing has run here yet.",
             "Run `jtac check`, then `jtac why`.",
         )

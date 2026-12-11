@@ -409,7 +409,7 @@ fn table(c: &Checked, b: &Branches) -> Vec<Row> {
     let main = |local: &str, old: &str| format!("refs/heads/main {local} refs/heads/main {old}\n");
     let evidence = root_ref(covered);
     vec![
-        row("nothing to push", String::new(), 0, &[]),
+        row("nothing to push", String::new(), 0, &["judged nothing"]),
         row(
             "deleting an unprotected branch passes without evidence",
             format!("(delete) {z} refs/heads/side {bare}\n"),

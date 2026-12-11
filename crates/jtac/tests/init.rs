@@ -463,15 +463,15 @@ fn a_foreign_hook_refuses_with_the_exec_line_and_is_left_alone() {
     let hook = env.repo.write(".git/hooks/pre-push", mine);
     let ran = env.jtac(&["init"]);
     assert_eq!(ran.code, 2, "{}", ran.stdout);
-    let line = format!("exec '{}' hook pre-push \"$@\"", exe());
-    assert!(ran.stderr.contains(&line), "{}", ran.stderr);
+    let lines = chain_lines(&ran.stderr);
+    assert!(lines.contains(&exe()), "{lines}");
     assert!(ran.stderr.contains("negotiation: "), "{}", ran.stderr);
     assert_eq!(std::fs::read(&hook).unwrap(), mine);
     assert!(
         !env.repo.path().join(".jtac").exists(),
         "a refusal writes nothing"
     );
-    let integrated = format!("#!/bin/sh\necho mine\n{line}\n");
+    let integrated = format!("#!/bin/sh\n{lines}echo mine\n");
     std::fs::write(&hook, &integrated).unwrap();
     executable(&hook);
     let ran = env.jtac(&["init"]);
@@ -492,6 +492,123 @@ fn a_foreign_hook_refuses_with_the_exec_line_and_is_left_alone() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stderr}");
     assert!(stderr.contains("has no root"), "{stderr}");
+}
+
+/// The shell lines a foreign-hook refusal prints, taken from it so the test runs what the
+/// reader is told to paste.
+fn chain_lines(stderr: &str) -> String {
+    let at = stderr.find("refs=$(cat)").expect(stderr);
+    let end = stderr.rfind("JTAC_REFS").expect(stderr) + "JTAC_REFS".len();
+    format!("{}\n", &stderr[at..end])
+}
+
+/// A clone of a bare remote with jtac's policy and key, the hook `init` refused kept, and
+/// one commit to push.
+fn with_hook(text: impl Fn(&str) -> String) -> (Env, Repo) {
+    let env = Env::new();
+    let hook = env.repo.write(".git/hooks/pre-push", b"#!/bin/sh\n");
+    let refused = env.jtac(&["init"]);
+    assert_eq!(refused.code, 2, "{}", refused.stdout);
+    std::fs::write(&hook, text(&refused.stderr)).unwrap();
+    executable(&hook);
+    env.init(&["--keep-hook"]);
+    let bare = Repo::bare(&[]);
+    env.git(&["remote", "set-url", "origin", &slashes(bare.path())]);
+    env.repo.write(".gitignore", b"*.profraw\n");
+    env.repo.commit("no root");
+    (env, bare)
+}
+
+/// Git writes the ref lines once. The printed lines judge them and hand the same ones to the
+/// rest of the hook, which may refuse in its turn.
+#[test]
+fn a_foreign_hook_shares_gits_ref_lines_with_jtac() {
+    let (env, _bare) = with_hook(|refusal| {
+        format!(
+            "#!/bin/sh\nset -eu\n{}cat > .git/seen\ntest ! -e .git/veto\n",
+            chain_lines(refusal)
+        )
+    });
+    let seen = env.repo.path().join(".git").join("seen");
+    let push = || {
+        let out = env.run("git", &["push", "origin", "main"]);
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), stderr)
+    };
+    let (ok, stderr) = push();
+    assert!(!ok && stderr.contains("has no root"), "{stderr}");
+    assert!(!seen.exists(), "the rest ran after a refusal");
+    let ran = env.jtac(&["check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    let veto = env.repo.write(".git/veto", b"");
+    let (ok, stderr) = push();
+    assert!(!ok, "the rest of the hook refuses: {stderr}");
+    std::fs::remove_file(veto).unwrap();
+    let (ok, stderr) = push();
+    assert!(ok && stderr.contains("has a root, covered"), "{stderr}");
+    let head = env.git(&["rev-parse", "HEAD"]);
+    let z = "0".repeat(40);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("refs/heads/main {head} refs/heads/main {z}\n")
+    );
+    let (ok, stderr) = push();
+    assert!(ok && stderr.contains("judged nothing"), "{stderr}");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), "");
+}
+
+/// jtac cannot tell a push of nothing from lines read before it ran, so it names both; its
+/// own hook file reads nothing first and says nothing.
+#[test]
+fn a_hook_that_reads_the_ref_lines_first_is_told_nothing_was_judged() {
+    let (env, _bare) = with_hook(|refusal| {
+        let lines = chain_lines(refusal);
+        format!("#!/bin/sh\ncat > /dev/null\n{lines}")
+    });
+    let out = env.run("git", &["push", "origin", "main"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("jtac: note: this run judged"), "{stderr}");
+    let hook = env.repo.path().join(".git").join("hooks").join("pre-push");
+    let old = format!("cat > /dev/null\nexec '{}' hook pre-push \"$@\"", exe());
+    std::fs::write(&hook, format!("#!/bin/sh\n{old}\n")).unwrap();
+    let out = env.run("git", &["push", "origin", "main:old"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("jtac: note: this run judged"), "{stderr}");
+    std::fs::write(&hook, hook_text(&exe())).unwrap();
+    let out = env.run("git", &["push", "origin", "main"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("jtac:"), "nothing to push: {stderr}");
+}
+
+#[test]
+fn status_says_when_no_hook_of_jtacs_meets_a_push() {
+    let env = Env::new();
+    env.init(&[]);
+    env.repo.commit("base");
+    let hook = env.repo.path().join(".git").join("hooks").join("pre-push");
+    let says = |want: Option<&str>| {
+        let ran = env.jtac(&["status"]);
+        let note = ran.stdout.lines().find(|l| l.contains("pre-push hook"));
+        match want {
+            Some(want) => assert!(note.is_some_and(|n| n.contains(want)), "{}", ran.stdout),
+            None => assert_eq!(note, None, "{}", ran.stdout),
+        }
+    };
+    says(None);
+    std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+    says(Some("is not jtac's and was not read"));
+    std::fs::remove_file(&hook).unwrap();
+    says(Some("no pre-push hook runs in this clone"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&hook, hook_text(&exe())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+        says(Some("no pre-push hook runs in this clone"));
+        env.git(&["config", "core.hooksPath", "/dev/null"]);
+        says(Some("no pre-push hook runs in this clone"));
+    }
 }
 
 #[cfg(unix)]
@@ -922,6 +1039,26 @@ fn the_agent_hook_in_a_linked_worktree_is_excluded_through_the_common_dir() {
     let (code, stdout, _) = there(&["init", "--agent", "claude-code"]);
     assert_eq!(code, 0, "{stdout}");
     assert!(stdout.contains("kept tool-call hook "), "{stdout}");
+}
+
+/// Only that path: another file a local exclude hides still refuses.
+#[test]
+fn the_settings_file_init_hides_leaves_the_tree_clean_for_check() {
+    let env = Env::new();
+    env.repo.write(".gitignore", b"*.profraw\n");
+    env.init(&["--agent", "claude-code"]);
+    env.repo.commit("adopt");
+    let ran = env.jtac(&["check"]);
+    assert_eq!(ran.code, 0, "{}{}", ran.stdout, ran.stderr);
+    env.repo.write(".git/info/exclude", b"/.claude/\n");
+    env.repo.write(".claude/settings.json", b"{}\n");
+    let ran = env.jtac(&["check"]);
+    assert_eq!(ran.code, 2, "{}", ran.stdout);
+    assert!(
+        ran.stderr.contains("`.claude/settings.json` is untracked"),
+        "{}",
+        ran.stderr
+    );
 }
 
 #[cfg(unix)]

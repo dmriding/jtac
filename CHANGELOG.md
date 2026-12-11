@@ -69,6 +69,19 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   serde_json 1.0.157 (RUSTSEC-2026-0649, 0650 and 0659), sha2 0.11.3, shuck-ast and
   shuck-parser 0.2.12.
 
+### Fixed
+
+- (0.2.48) `jtac init` prints other lines for a `pre-push` hook it did not write: they share
+  git's ref lines with the rest of the hook. **If a hook of yours carries the old `exec`
+  line, remove it and put these at the top:** after something that reads stdin, jtac had
+  nothing left to judge and every push passed. Such a push now prints `judged nothing`.
+- (0.2.48) `jtac check` no longer refuses the settings file `jtac init --agent claude-code`
+  hides.
+- (0.2.48) `jtac status` notes a clone where no `pre-push` hook runs, or one jtac did not
+  write; before, it said a push would be refused where nothing would refuse it.
+- (0.2.48) `jtac status` and `jtac why` print the last verdict of the work tree they run in;
+  linked worktrees shared one.
+
 ## [0.2.37] - 2026-11-19
 
 Policy version 2: a check is run by the gate or read from the repository's own CI. The

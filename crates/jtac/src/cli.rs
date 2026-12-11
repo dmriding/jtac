@@ -75,7 +75,7 @@ pub struct InitArgs {
     /// `origin`
     #[arg(long, value_name = "NAME")]
     pub remote: Option<String>,
-    /// Keep a pre-push hook jtac did not write, unread: you added the exec line to it
+    /// Keep a pre-push hook jtac did not write, unread: you added jtac's lines to it
     #[arg(long)]
     pub keep_hook: bool,
     /// Register the advisory tool-call hook with this agent (`claude-code`), in its

@@ -1,7 +1,7 @@
 //! The `pre-push` file `jtac init` installs (DESIGN.md section 11.3, hook rules): `#!/bin/sh`,
 //! the version marker, and an `exec` of this binary by absolute path in single quotes. A file
-//! jtac did not write is never edited or read for meaning: its owner gets the line to add
-//! and `--keep-hook` to say it is there, since no reading proves the line is reached. A hook
+//! jtac did not write is never edited or read for meaning: its owner gets the lines to add
+//! and `--keep-hook` to say they are there, since no reading proves a line is reached. A hook
 //! git cannot execute is a gate that is not there, so execute access is judged with the
 //! bytes, the way git's own `access(X_OK)` does (`only_a_file_jtac_wrote_is_kept_or_rewritten`).
 
@@ -56,6 +56,20 @@ pub fn exec_line(exe: &str) -> String {
     format!("exec '{exe}' hook pre-push \"$@\"")
 }
 
+/// The lines that run jtac in a shell hook someone else wrote. Git's ref lines can be read
+/// once, so they are saved, judged, then handed to the rest of the script
+/// (`a_foreign_hook_shares_gits_ref_lines_with_jtac`). bash carries on past a failed `exec`
+/// redirection, where the rest would read no lines and pass.
+fn chain_lines(exe: &str) -> String {
+    format!(
+        "refs=$(cat) || exit 1\n\
+         printf '%s\\n' \"$refs\" | '{exe}' hook pre-push \"$@\" || exit 1\n\
+         [ -z \"$refs\" ] || exec <<JTAC_REFS || exit 1\n\
+         $refs\n\
+         JTAC_REFS\n"
+    )
+}
+
 /// The whole file for `exe`. A quote in the path would end the shell string early.
 pub fn script(exe: &str) -> Result<String, Refusal> {
     if exe.contains('\'') {
@@ -65,17 +79,10 @@ pub fn script(exe: &str) -> Result<String, Refusal> {
 }
 
 /// Keep, write, rewrite, or chmod; `None` when the file is not one jtac wrote, unless `keep`
-/// says the owner put the exec line in it, which is kept as `Foreign` only when git can run
+/// says the owner put jtac's lines in it, which is kept as `Foreign` only when git can run
 /// it. A file with the marker and anything beyond the three lines was edited by hand and is
 /// not rewritten.
 pub fn judge(found: &Found, want: &str, keep: bool) -> Option<Install> {
-    let ours = |text: &str| {
-        let lines: Vec<&str> = text.lines().collect();
-        matches!(lines[..], ["#!/bin/sh", marker, exec]
-            if (marker == "# jtac-hook" || marker.starts_with("# jtac-hook "))
-                && exec.starts_with("exec '")
-                && exec.ends_with("' hook pre-push \"$@\""))
-    };
     let (bytes, executable) = match found {
         Found::Absent => return Some(Install::Write),
         Found::Other => return None,
@@ -91,13 +98,55 @@ pub fn judge(found: &Found, want: &str, keep: bool) -> Option<Install> {
             Install::Chmod
         });
     }
-    if std::str::from_utf8(bytes).is_ok_and(ours) {
+    if ours(bytes) {
         Some(Install::Rewrite)
     } else if keep && executable {
         Some(Install::Foreign)
     } else {
         None
     }
+}
+
+/// Whether a hook file is the three lines jtac writes.
+fn ours(bytes: &[u8]) -> bool {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    matches!(lines[..], ["#!/bin/sh", marker, exec]
+        if (marker == "# jtac-hook" || marker.starts_with("# jtac-hook "))
+            && exec.starts_with("exec '")
+            && exec.ends_with("' hook pre-push \"$@\""))
+}
+
+/// The hook a push from this clone meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Met {
+    /// The file jtac writes.
+    Jtac,
+    /// Someone else's, which may or may not run jtac.
+    Foreign,
+    /// None that git can run.
+    Nothing,
+}
+
+/// Which hook git runs for a push from `repo`.
+pub fn met(repo: &Path) -> Result<Met, Refusal> {
+    let dir = dir(repo)?;
+    if !dir.is_dir() {
+        return Ok(Met::Nothing);
+    }
+    Ok(match read(&dir.join("pre-push"))? {
+        Found::File {
+            bytes,
+            executable: true,
+        } if ours(&bytes) => Met::Jtac,
+        Found::File {
+            executable: true, ..
+        }
+        | Found::Link { executable: true } => Met::Foreign,
+        _ => Met::Nothing,
+    })
 }
 
 /// The hooks directory git runs from, `core.hooksPath` honoured, as a path from `repo`.
@@ -187,11 +236,13 @@ impl Refusal {
              rewriting it would drop whatever it enforces, and no reading proves a line in it \
              is reached. Do not delete it to get past this.",
             format!(
-                "Add `{}` as the last line `{path}` reaches (before any `exit`, after any \
-                 read of stdin), make it executable, then run `jtac init --keep-hook`, which \
-                 keeps the file unread; `git push` of a commit with no root must then be \
-                 refused.",
-                exec_line(exe)
+                "Put the lines below at the top of `{path}`, under its `#!` line and before \
+                 anything reads stdin, remove any other line there that runs jtac, make it \
+                 executable, then run `jtac init --keep-hook`, \
+                 which keeps the file unread; `git push` of a commit with no root must then \
+                 be refused. A hook that is not a shell script runs jtac the same way: git's \
+                 ref lines on its stdin, and no push when it exits non-zero.\n{}",
+                chain_lines(exe)
             ),
         )
     }

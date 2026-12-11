@@ -445,6 +445,39 @@ fn a_tree_that_status_calls_clean_can_still_differ_from_head() {
     assert_eq!(jtac(&repo, &["check"]).code, 0, "clean again");
 }
 
+/// Sessions at work in linked worktrees of one clone share its roots, never the verdict
+/// `why` and `status` explain.
+#[test]
+fn a_linked_worktree_keeps_its_own_last_verdict() {
+    let repo = blocking();
+    let blocked = jtac(&repo, &["check"]);
+    assert_eq!(blocked.code, 1, "{}{}", blocked.stdout, blocked.stderr);
+    let outside = Repo::empty();
+    let at = outside.path().join("wt").to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", "-q", "--detach", &at, "HEAD~1"]);
+    let there = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jtac"))
+            .args(args)
+            .current_dir(&at)
+            .env_clear()
+            .envs(repo.env())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        (out.status.code().unwrap_or(-1), text)
+    };
+    let (_, text) = there(&["status"]);
+    assert!(
+        text.contains("no check has run in this work tree"),
+        "{text}"
+    );
+    let (code, text) = there(&["check"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(there(&["why"]).1.contains("CLEARED HOT"));
+    let here = jtac(&repo, &["why"]);
+    assert!(here.stdout.contains("ABORT"), "{}", here.stdout);
+}
+
 #[test]
 fn a_dirty_tree_is_refused_and_preview_still_answers() {
     let repo = passing();
