@@ -40,6 +40,7 @@ mod repo;
 mod root;
 mod rootpush;
 mod show;
+mod solo;
 mod state;
 mod status;
 mod survey;

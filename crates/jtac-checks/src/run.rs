@@ -73,6 +73,11 @@ pub fn run(spec: &Spec, ctx: &Context) -> Ran {
     run_probed(spec, ctx, probe(spec, ctx))
 }
 
+/// What `spec`'s tool says its version is; empty where no probe knows the tool.
+pub fn tool_version(spec: &Spec, ctx: &Context) -> String {
+    probe(spec, ctx).tool_version
+}
+
 pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     let started = Instant::now();
     let tool_version = probe_argv(&spec.argv)

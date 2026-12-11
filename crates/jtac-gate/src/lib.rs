@@ -12,12 +12,13 @@ pub mod classify;
 pub mod push;
 pub mod release;
 mod shell;
+pub mod solo;
 pub mod waiver;
 
 pub use advise::note;
 pub use audit::{CommitFact, PolicyKind, Reading, RootFact, Row, Trust, Via, rows};
 pub use cigate::{Ci, RecordFact};
 pub use classify::bypasses;
-pub use push::{Coverage, Decision, History, Pass, RefUpdate, Refuse, decide, exempt};
+pub use push::{Coverage, Decision, History, Pass, RefUpdate, Refuse, decide, exempt, settled};
 pub use release::{ReleaseFact, ReleaseVerdict, release};
 pub use waiver::{Uncovered, WaiverFact, WaiverTrust, Withheld, waiver};

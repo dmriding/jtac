@@ -123,6 +123,9 @@ pub enum Hook {
 /// `jtac check` flags.
 #[derive(Args, Debug, PartialEq, Eq)]
 pub struct CheckArgs {
+    /// Under a clone's own policy (DESIGN.md section 11.11): run these checks and no others
+    #[arg(value_name = "ID", conflicts_with = "from")]
+    pub checks: Vec<String>,
     /// Print the verdict with its reasons and write nothing; the only mode that runs on a
     /// dirty tree
     #[arg(long)]
@@ -331,6 +334,7 @@ mod tests {
 
     fn merge(results: Option<&str>, branch: Option<&str>) -> CheckArgs {
         CheckArgs {
+            checks: Vec::new(),
             preview: false,
             fresh: false,
             base: Some("def".into()),
@@ -393,6 +397,7 @@ mod tests {
         assert_eq!(
             cli.command,
             Some(Command::Check(CheckArgs {
+                checks: Vec::new(),
                 preview: true,
                 fresh: false,
                 base: Some("main".into()),

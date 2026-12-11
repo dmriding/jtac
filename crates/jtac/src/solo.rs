@@ -1,0 +1,316 @@
+//! The clone's own gate (DESIGN.md section 11.11): the policy is `<git common dir>/jtac/
+//! policy.toml`, where no commit holds one. It reads no key, signs nothing and writes no ref,
+//! so nothing of it can leave this machine.
+
+mod out;
+mod push;
+mod refuse;
+mod run;
+mod secrets;
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use jtac_checks::diff::git::changes;
+use jtac_checks::diff::{Adoption, Finding, Rule, report};
+use jtac_checks::{CAPTURE_CAP, Context, Files, Proof, ProofKey, Spec, files, specs, tool_version};
+use jtac_core::{GitOid, Outcome, Ts};
+use jtac_gate::solo::{Check, Standing, Stop, stops};
+use jtac_policy::POLICY_PATH;
+use jtac_store::Store;
+
+use crate::policy::Loaded;
+use crate::refuse::Refusal;
+use crate::repo::{self, Entry, Head, RepoError};
+
+pub use secrets::Secret;
+
+/// The clone's policy, under its store.
+const FILE: &str = "policy.toml";
+
+/// The gate of one clone.
+pub struct Solo<'a> {
+    repo: &'a Path,
+    store: &'a Store,
+    format: String,
+    loaded: Loaded,
+    ctx: Context,
+}
+
+/// What a change is measured from.
+struct Span {
+    /// The tree it started as.
+    tree: GitOid,
+    /// The commit that holds it; `None` when origin holds nothing of this history.
+    commit: Option<String>,
+    /// Where it came from, for people.
+    from: String,
+}
+
+/// One check of the clone's policy against one change.
+struct Row {
+    check: Check,
+    /// `None` for a check CI runs.
+    spec: Option<Spec>,
+    /// The last run on these files.
+    proof: Option<Proof>,
+    /// The change leaves what it reads as it was: it ran because it was named.
+    same: bool,
+}
+
+/// One change, judged.
+struct Judged {
+    commit: GitOid,
+    span: Span,
+    rows: Vec<Row>,
+    secrets: Vec<Secret>,
+    /// What the rules found that a person may want to say why of.
+    noted: Vec<Finding>,
+    notes: Vec<String>,
+    stops: Vec<Stop>,
+}
+
+fn git(e: impl Into<RepoError>) -> Refusal {
+    Refusal::repository(&e.into())
+}
+
+fn now() -> Result<Ts, Refusal> {
+    Ts::from_timestamp(jiff::Timestamp::now()).map_err(Refusal::internal)
+}
+
+impl<'a> Solo<'a> {
+    /// This clone's gate, `None` where the team's is: in a tree that holds
+    /// `.jtac/policy.toml`, be it `tip`'s or origin's default branch's, so a file in `.git`
+    /// turns no team's gate off (`a_policy_in_a_commit_outranks_the_clones_own`).
+    pub fn open(
+        repo: &'a Path,
+        store: &'a Store,
+        tip: Option<&Head>,
+    ) -> Result<Option<Self>, Refusal> {
+        let held = |head: &Head| {
+            let entry = repo::entry_at(repo, &head.tree.hex(), POLICY_PATH).map_err(git)?;
+            Ok::<_, Refusal>(entry != Entry::None)
+        };
+        if tip.map(held).transpose()?.unwrap_or(false) {
+            return Ok(None);
+        }
+        let path = store.dir().join(FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(refuse::unreadable(&path, &e)),
+        };
+        let format = repo::format(repo).map_err(git)?;
+        let default = repo::default_tip(repo, &format).map_err(git)?;
+        if let Some((head, _)) = default
+            && held(&head)?
+        {
+            return Ok(None);
+        }
+        if let Some(path) = repo::grafted(repo).map_err(git)? {
+            return Err(Refusal::grafted(&path));
+        }
+        let loaded = jtac_policy::parse(&text)
+            .and_then(|policy| {
+                Ok(Loaded {
+                    matchers: policy.matchers()?,
+                    policy,
+                    differs_on_disk: false,
+                })
+            })
+            .map_err(|e| refuse::policy(&path, &e))?;
+        let ctx = Context {
+            cwd: repo.to_path_buf(),
+            capture_cap: CAPTURE_CAP,
+        };
+        Ok(Some(Self {
+            repo,
+            store,
+            format,
+            loaded,
+            ctx,
+        }))
+    }
+
+    /// What `tip` adds to origin's default branch: all of it when origin holds none of this
+    /// history, and a refusal when the clone cannot say.
+    fn span(&self, tip: &Head) -> Result<Span, Refusal> {
+        if let Some(l) = repo::landed(self.repo, tip).map_err(git)? {
+            let base = repo::peel(self.repo, &self.format, &l.commit).map_err(git)?;
+            return Ok(Span {
+                tree: base.tree,
+                commit: Some(l.commit),
+                from: l.shown,
+            });
+        }
+        if repo::shallow(self.repo).map_err(git)? {
+            return Err(git(RepoError::Shallow {
+                what: "the commit this branch left origin's default branch at is not in this \
+                       clone"
+                    .to_owned(),
+            }));
+        }
+        if let Some(unnamed) = repo::unnamed(self.repo).map_err(git)? {
+            return Err(refuse::no_default(&unnamed));
+        }
+        let hex = secrets::empty_tree(self.repo).map_err(git)?;
+        Ok(Span {
+            tree: repo::oid(&self.format, &hex).map_err(git)?,
+            commit: None,
+            from: "nothing: origin holds none of this history".to_owned(),
+        })
+    }
+
+    /// Where each check stands on `tree` for a change from `base`. `only` limits it to the
+    /// checks named, and counts each as touched.
+    fn rows(
+        &self,
+        base: GitOid,
+        tree: GitOid,
+        only: &[String],
+        notes: &mut Vec<String>,
+    ) -> Result<Vec<Row>, Refusal> {
+        let reads = &self.loaded.matchers.reads;
+        let list = |tree| match reads.any() {
+            true => repo::listing(self.repo, &tree).map_err(git),
+            false => Ok(Vec::new()),
+        };
+        let (was, is) = (list(base)?, list(tree)?);
+        let mut runs: BTreeMap<String, Spec> = specs(&self.loaded.policy)
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        let named = |id: &String| only.contains(id);
+        let wanted =
+            (self.loaded.policy.checks.iter()).filter(|(id, _)| only.is_empty() || named(id));
+        let mut rows = Vec::new();
+        for (id, check) in wanted {
+            let spec = runs.remove(id);
+            let mut same = false;
+            let (standing, proof) = match &spec {
+                None => (Standing::Elsewhere, None),
+                Some(spec) => {
+                    let (before, _) = files(reads, id, base, &was);
+                    let (after, dead) = files(reads, id, tree, &is);
+                    notes.extend(
+                        (dead.iter()).map(|i| crate::judge::unmatched(&self.loaded, id, *i)),
+                    );
+                    same = before == after;
+                    match same && !named(id) {
+                        true => (Standing::Untouched, None),
+                        false => self.standing(spec, before, after)?,
+                    }
+                }
+            };
+            rows.push(Row {
+                check: Check {
+                    id: id.clone(),
+                    required: check.required,
+                    standing,
+                },
+                spec,
+                proof,
+                same,
+            });
+        }
+        Ok(rows)
+    }
+
+    fn standing(
+        &self,
+        spec: &Spec,
+        before: Files,
+        after: Files,
+    ) -> Result<(Standing, Option<Proof>), Refusal> {
+        let now = now()?;
+        let version = tool_version(spec, &self.ctx);
+        let on = |files| {
+            let key = ProofKey::of(spec, files);
+            (self.store.proof(&key)).filter(|p| p.stands(&key, &version, now))
+        };
+        let failed = |p: &Proof| matches!(p.body.outcome, Outcome::Fail | Outcome::Error);
+        let proof = on(after);
+        let standing = match &proof {
+            None => Standing::Unproved,
+            Some(p) if p.body.outcome == Outcome::Pass => Standing::Passed,
+            Some(p) if !failed(p) && here(self.repo, &spec.argv[0]) => Standing::Unproved,
+            Some(p) if !failed(p) => Standing::Elsewhere,
+            Some(_) if before != after && on(before).is_some_and(|p| failed(&p)) => {
+                Standing::FailedBefore
+            }
+            Some(_) => Standing::Failed,
+        };
+        Ok((standing, proof))
+    }
+
+    /// Judge `tree`, `tip`'s own or what is on disk over it. `leaving` is the `rev-list` words
+    /// that leave out the commits already on the remote.
+    fn judge(
+        &self,
+        tip: &Head,
+        tree: GitOid,
+        only: &[String],
+        leaving: &[String],
+    ) -> Result<Judged, Refusal> {
+        let span = self.span(tip)?;
+        let mut notes = Vec::new();
+        let rows = self.rows(span.tree, tree, only, &mut notes)?;
+        let secrets = secrets::leaving(self.repo, tip, &tree, leaving).map_err(git)?;
+        let integrity = &self.loaded.policy.integrity;
+        let changed = changes(self.repo, &span.tree.hex(), &tree.hex()).map_err(git)?;
+        let found = report(integrity, &self.loaded.matchers, &changed, Adoption::None).findings;
+        let asks = |f: &Finding| {
+            f.severity <= integrity.block_at
+                && f.preexisting != Some(true)
+                && f.rule != Rule::Sec001
+        };
+        let checks: Vec<Check> = rows.iter().map(|r| r.check.clone()).collect();
+        Ok(Judged {
+            commit: tip.commit,
+            stops: stops(secrets.len(), &checks),
+            span,
+            rows,
+            secrets,
+            noted: found.into_iter().filter(asks).collect(),
+            notes,
+        })
+    }
+
+    /// The paths that differ between two trees.
+    fn changed(&self, from: &GitOid, to: &GitOid) -> Result<Vec<String>, Refusal> {
+        let args = [
+            "diff-tree",
+            "-r",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &from.hex(),
+            &to.hex(),
+        ];
+        let out = jtac_checks::git::git(self.repo, &args).map_err(git)?;
+        let path = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+        Ok((out.split(|b| *b == 0))
+            .filter(|p| !p.is_empty())
+            .map(path)
+            .collect())
+    }
+}
+
+/// Whether this machine has the program a check runs. Only `jtac check` may say it has not:
+/// a hook in a shell with another `PATH` would call every check someone else's
+/// (`a_shell_that_cannot_see_a_tool_lets_no_check_through`).
+fn here(repo: &Path, program: &str) -> bool {
+    if program.contains(['/', '\\']) {
+        return repo.join(program).exists();
+    }
+    let endings = std::env::var("PATHEXT").unwrap_or_default();
+    let names: Vec<String> = std::iter::once(program.to_owned())
+        .chain(
+            endings
+                .split(';')
+                .map(|e| format!("{program}{}", e.to_lowercase())),
+        )
+        .collect();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
+}

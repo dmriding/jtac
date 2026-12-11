@@ -291,7 +291,7 @@ fn run_checks(
 }
 
 /// The note for a `reads` pattern no file of the tree matches.
-fn unmatched(loaded: &Loaded, id: &str, index: usize) -> String {
+pub(crate) fn unmatched(loaded: &Loaded, id: &str, index: usize) -> String {
     let pattern = match &loaded.policy.checks[id].source {
         Source::Run { reads: Some(r), .. } => r[index].as_str(),
         _ => "",

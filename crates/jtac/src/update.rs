@@ -88,7 +88,7 @@ pub fn gather(
 /// Whether `remote_ref` is a protected branch under this policy, and whether a rewind of one
 /// is denied. The remote's old tip gets a say so a tip cannot carry its own exemption
 /// (`an_orphan_whose_policy_allows_the_rewind_is_still_fenced_by_the_branch`).
-fn fence(loaded: &Loaded, remote_ref: &str) -> (bool, bool) {
+pub(crate) fn fence(loaded: &Loaded, remote_ref: &str) -> (bool, bool) {
     let protected = remote_ref
         .strip_prefix("refs/heads/")
         .is_some_and(|branch| loaded.matchers.protected_branches.is_match(branch));
@@ -101,7 +101,11 @@ fn fence(loaded: &Loaded, remote_ref: &str) -> (bool, bool) {
 /// No old oid creates the ref; one this clone lacks cannot be judged, so it is `Unknown`; a
 /// deletion of a held tip has no new side and reads as a fast-forward, which the decision
 /// never consults for one.
-fn history(repo: &Path, old: Option<&GitOid>, new: Option<&GitOid>) -> Result<History, Refusal> {
+pub(crate) fn history(
+    repo: &Path,
+    old: Option<&GitOid>,
+    new: Option<&GitOid>,
+) -> Result<History, Refusal> {
     let Some(old) = old else {
         return Ok(History::Creates);
     };

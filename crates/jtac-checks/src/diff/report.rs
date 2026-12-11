@@ -95,6 +95,13 @@ pub fn report(
     }
 }
 
+/// What `JT-SEC-001` alone finds in `changes`: one commit's, where the rest of a change is not
+/// in question.
+pub fn secrets(changes: &[Change]) -> Vec<Finding> {
+    let views: Vec<View> = changes.iter().map(View::of).collect();
+    sec::check(&views)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

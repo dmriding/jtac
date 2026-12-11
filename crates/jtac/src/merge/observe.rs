@@ -229,6 +229,7 @@ mod tests {
 
     fn args(branch: &str) -> CheckArgs {
         CheckArgs {
+            checks: Vec::new(),
             preview: false,
             fresh: false,
             base: Some("old\nnegotiation: forged".into()),

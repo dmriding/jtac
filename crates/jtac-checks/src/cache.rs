@@ -12,7 +12,7 @@ use crate::files::Files;
 
 /// How long a pass on the files a check reads stands. A file list says nothing of the clock,
 /// the network or the machine, so a check that depends on one of them is asked again.
-const MAX_AGE_SECS: i64 = 7 * 86_400;
+pub(crate) const MAX_AGE_SECS: i64 = 7 * 86_400;
 
 /// What a cached check result is keyed on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,6 +10,7 @@ mod cache;
 mod fs;
 mod levers;
 mod objects;
+mod proofs;
 mod refs;
 mod releases;
 mod roots;

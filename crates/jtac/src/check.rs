@@ -15,6 +15,7 @@ use crate::chain::Chain;
 use crate::cli::CheckArgs;
 use crate::judge::{Judged, Reuse};
 use crate::refuse::Refusal;
+use crate::solo::Solo;
 use crate::survey::state_name;
 use crate::{
     Printed, chain, identity, judge, lever, merge, output, render, repo, root, rootpush, state,
@@ -31,6 +32,13 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     }
     let repo = repo::root(cwd).map_err(|e| Refusal::repository(&e))?;
     let head = repo::head(&repo).map_err(|e| Refusal::no_head(&e))?;
+    let store = Store::open(&repo).map_err(Refusal::store)?;
+    if let Some(solo) = Solo::open(&repo, &store, Some(&head))? {
+        return solo.check(a, &head);
+    }
+    if let Some(id) = a.checks.first() {
+        return Err(Refusal::one_check(id));
+    }
     let loaded = crate::policy::load(&repo, &head)?;
     let dirty = repo::dirty(&repo).map_err(|e| Refusal::repository(&e))?;
     if let (Some(why), false) = (&dirty, a.preview) {
@@ -50,7 +58,6 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
             identity::gate_ref()?,
         ))
     };
-    let store = Store::open(&repo).map_err(Refusal::store)?;
     let existing = store.root(&head.commit).map_err(Refusal::store)?;
     let roots = store.roots().map_err(Refusal::store)?;
     let mut notes: Vec<String> = roots.notes().collect();
