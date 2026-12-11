@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use jtac_checks::diff::git::changes;
-use jtac_checks::diff::{Adoption, Finding, Rule, report};
+use jtac_checks::diff::{Adoption, Finding, Rule, made_up, report};
 use jtac_checks::{CAPTURE_CAP, Context, Files, Proof, ProofKey, Spec, files, specs, tool_version};
 use jtac_core::{GitOid, Outcome, Ts};
 use jtac_gate::solo::{Check, Standing, Stop, stops};
@@ -26,6 +26,7 @@ use crate::policy::Loaded;
 use crate::refuse::Refusal;
 use crate::repo::{self, Entry, Head, RepoError};
 
+use ledger::{Asked, Reasons};
 pub use secrets::Secret;
 
 /// The clone's policy, under its store.
@@ -68,6 +69,8 @@ pub struct Noted {
     finding: Finding,
     /// Why, once someone has said.
     reason: Option<String>,
+    #[serde(skip)]
+    asked: Asked,
 }
 
 /// One change, judged.
@@ -83,8 +86,10 @@ struct Judged {
     named: bool,
     /// HEAD is what was judged, so `jtac check` here answers for it.
     here: bool,
-    /// What was judged is on disk and not all of it in HEAD.
+    /// What was judged is on disk, and a push of HEAD would stop.
     loose: bool,
+    /// The checks that cannot run in this work tree, with the files they read that it lacks.
+    missing: BTreeMap<String, String>,
 }
 
 /// What is asked of a change.
@@ -92,12 +97,30 @@ struct Judged {
 struct Ask {
     /// The checks named; none is every one.
     only: Vec<String>,
-    /// The remote it would go to, by name.
+    /// The remote it would go to, where it has a name.
     remote: Option<String>,
     /// What the ref there holds now, when this clone has it.
     old: Option<GitOid>,
     /// What the change goes by there: a reason given under it holds.
     names: Vec<String>,
+}
+
+/// What a remote is known to hold.
+struct There {
+    /// Commits of it.
+    held: Vec<String>,
+    /// Its name, where this clone's branches of that name are its.
+    remote: Option<String>,
+}
+
+impl There {
+    /// The `rev-list` words that leave it out.
+    fn not(&self) -> Vec<String> {
+        let mut words = vec!["--not".to_owned()];
+        words.extend(self.held.iter().cloned());
+        words.extend(self.remote.as_ref().map(|name| format!("--remotes={name}")));
+        words
+    }
 }
 
 fn git(e: impl Into<RepoError>) -> Refusal {
@@ -291,8 +314,8 @@ impl<'a> Solo<'a> {
         let span = self.span(tip)?;
         let mut notes = Vec::new();
         let rows = self.rows(span.tree, tree, &ask.only, &mut notes)?;
-        let secrets =
-            secrets::leaving(self.repo, tip, &tree, &left_out(&span, ask)).map_err(git)?;
+        let there = self.there(&span, ask)?;
+        let left = secrets::leaving(self.repo, tip, &tree, &there.not()).map_err(git)?;
         let here = repo::head(self.repo).map_err(git)?.commit == tip.commit;
         let integrity = &self.loaded.policy.integrity;
         let changed = changes(self.repo, &span.tree.hex(), &tree.hex()).map_err(git)?;
@@ -306,7 +329,38 @@ impl<'a> Solo<'a> {
         if here {
             names.push(self.name(tip)?);
         }
-        let noted = self.answered(found.into_iter().filter(asks).collect(), &names)?;
+        let found: Vec<Finding> = found.into_iter().filter(asks).collect();
+        let reasons = match found.is_empty() && left.is_empty() {
+            true => Reasons::default(),
+            false => self.reasons()?,
+        };
+        let mut noted: Vec<Noted> = Vec::new();
+        for finding in found {
+            let asked = Asked::of(&finding);
+            noted.push(Noted {
+                reason: reasons.of(&asked, &names),
+                finding,
+                asked,
+            });
+        }
+        let mut secrets = Vec::new();
+        for s in left {
+            let asked = Asked::secret(&s);
+            let known = || {
+                let known = s.known(self.repo, &there.held, there.remote.as_deref());
+                known.then(|| "the remote holds this line already".to_owned())
+            };
+            let reason = reasons.of(&asked, &names).or_else(known);
+            if reason.is_none() && !made_up(&s.finding) {
+                secrets.push(s);
+                continue;
+            }
+            noted.push(Noted {
+                finding: s.finding,
+                reason,
+                asked,
+            });
+        }
         let unsaid = match ask.only.is_empty() {
             true => noted.iter().filter(|n| n.reason.is_none()).count(),
             false => 0,
@@ -323,7 +377,26 @@ impl<'a> Solo<'a> {
             named: !ask.only.is_empty(),
             here,
             loose: false,
+            missing: BTreeMap::new(),
         })
+    }
+
+    /// What the remote is known to hold: origin's default branch, whatever the remote, since
+    /// nobody rewrites that, what the ref pushed to was, and the remote's own branches. What
+    /// only some other remote holds is not there
+    /// (`a_secret_only_another_remote_holds_stops_a_push_elsewhere`).
+    fn there(&self, span: &Span, ask: &Ask) -> Result<There, Refusal> {
+        let default = span.commit.is_some();
+        let mut held: Vec<String> = Vec::new();
+        held.extend(default.then(|| "refs/remotes/origin/HEAD".to_owned()));
+        held.extend(ask.old.map(|o| o.hex()));
+        let mut remote = ask.remote.clone();
+        if let Some(name) = &remote
+            && !repo::one_place(self.repo, name).map_err(git)?
+        {
+            remote = None;
+        }
+        Ok(There { held, remote })
     }
 
     /// The branch checked out, `None` where HEAD is a commit.
@@ -363,20 +436,4 @@ impl<'a> Solo<'a> {
             .map(path)
             .collect())
     }
-}
-
-/// The `rev-list` words for the commits that are not this push's: what origin's default branch
-/// holds, whatever the remote, since nobody rewrites that, and what the remote is known to.
-/// What only some other remote holds is this push's
-/// (`a_secret_only_another_remote_holds_stops_a_push_elsewhere`).
-fn left_out(span: &Span, ask: &Ask) -> Vec<String> {
-    let mut words = vec!["--not".to_owned()];
-    words.extend(
-        span.commit
-            .is_some()
-            .then(|| "refs/remotes/origin/HEAD".to_owned()),
-    );
-    words.extend(ask.old.map(|o| o.hex()));
-    words.extend(ask.remote.as_ref().map(|name| format!("--remotes={name}")));
-    words
 }

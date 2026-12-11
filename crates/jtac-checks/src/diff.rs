@@ -27,3 +27,4 @@ pub use lang::Lang;
 pub use prot::Adoption;
 pub use report::{Finding, Report, report, secrets};
 pub use rule::Rule;
+pub use sec::made_up;

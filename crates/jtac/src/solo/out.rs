@@ -3,7 +3,8 @@
 
 use std::fmt::Write;
 
-use jtac_checks::diff::Rule;
+use jtac_checks::diff::{Finding, Rule};
+use jtac_checks::git::quoted;
 use jtac_core::{GitOid, Sha256Digest};
 use jtac_gate::solo::{Standing, Stop};
 use jtac_store::Store;
@@ -102,7 +103,7 @@ fn check(r: &Row, ran: &[Run]) -> CheckOut {
 /// Every stop of `j` in three parts.
 pub fn stops(j: &Judged, store: &Store) -> Vec<StopOut> {
     let one = |stop: &Stop| match stop {
-        Stop::Secret(i) => secret(&j.secrets[*i]),
+        Stop::Secret(i) => secret(&j.secrets[*i], j),
         Stop::Failed(id) => match j.rows.iter().find(|r| r.check.id == *id) {
             Some(row) => failed(row, j, store),
             None => unreachable!("a stop names a row"),
@@ -110,37 +111,54 @@ pub fn stops(j: &Judged, store: &Store) -> Vec<StopOut> {
         Stop::Unproved(ids) => unproved(ids, j),
         Stop::Unsaid(n) => unsaid(*n, j),
     };
-    j.stops.iter().map(one).collect()
+    let mut stops: Vec<StopOut> = j.stops.iter().map(one).collect();
+    if !j.here {
+        for stop in &mut stops {
+            stop.how = format!(
+                "First check out the branch at {}, here or in another work tree: this is about \
+                 that. {}",
+                &j.commit.hex()[..12],
+                stop.how
+            );
+        }
+    }
+    stops
 }
 
-fn secret(s: &Secret) -> StopOut {
-    let f = &s.finding;
-    let line = finding_line(f.rule.id(), f.severity, &plain(&f.path), f.line, &f.message);
-    let (place, how) = match &s.commit {
-        Some(commit) => {
-            let short = &commit[..12];
-            (
-                format!("commit {short}"),
-                format!(
-                    "Take it out of commit {short} itself, since a push sends that too: \
-                     `GIT_SEQUENCE_EDITOR='sed -i.bak 1s/pick/edit/' git rebase -i {short}^` \
-                     stops there; take the line out, `git commit -a --amend --no-edit`, then \
-                     `git rebase --continue`. Read it from the environment or a secret store, \
-                     and replace the credential if it was real."
-                ),
-            )
-        }
-        None => (
-            "the work tree".to_owned(),
-            "Take it out before you commit; read it from the environment or a secret store."
+fn secret(s: &Secret, j: &Judged) -> StopOut {
+    let back = s.back.as_ref().or(j.span.commit.as_ref());
+    let (place, how) = match (&s.commit, back) {
+        (Some(commit), Some(back)) => (
+            format!("commit {}", &commit[..12]),
+            format!(
+                "Take it out of that commit, since a push sends every one: `git reset --soft \
+                 {}` takes the branch back to before it and keeps your work, staged; take the \
+                 line out, `git add` the file, and commit again.",
+                &back[..12]
+            ),
+        ),
+        (Some(commit), None) => (
+            format!("commit {}", &commit[..12]),
+            "Start the history again without it, since a push sends every commit: `git checkout \
+             --orphan <new-branch>` keeps your work, staged; take the line out, `git add` the \
+             file, commit, and push that branch."
                 .to_owned(),
+        ),
+        (None, _) => (
+            "the work tree".to_owned(),
+            "Take it out before you commit.".to_owned(),
         ),
     };
     StopOut {
         kind: "secret",
-        what: format!("{line}, in {place}"),
+        what: format!("{}, in {place}", found(&s.finding)),
         why: Rule::Sec001.reason().to_owned(),
-        how,
+        how: format!(
+            "{how} Read it from the environment or a secret store, and replace the credential \
+             if it was real. If it is none, a person can say so in a terminal of their own: \
+             `jtac because --secret {} \"<reason>\"`.",
+            quoted(&s.place(), "<path>:<line>")
+        ),
         output: Vec::new(),
     }
 }
@@ -200,12 +218,13 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
         why: "A push leaves once this machine has seen the checks its change can break pass, \
               so CI has nothing left to find."
             .to_owned(),
-        how: match j.here {
-            true => "Run `jtac check`: it runs these and no others.".to_owned(),
-            false => format!(
-                "Check out {}, in this work tree or another, and run `jtac check` there: it \
-                 runs these and no others.",
-                &j.commit.hex()[..12]
+        how: match ids.iter().find_map(|id| Some((id, j.missing.get(id)?))) {
+            None => "Run `jtac check`: it runs these and no others.".to_owned(),
+            Some((id, paths)) => format!(
+                "Check `{}` reads {paths}, which this work tree does not hold. Bring it with \
+                 `git submodule update --init` or `git sparse-checkout add <dir>`, or list in \
+                 the check's `reads` only what it reads; then run `jtac check`.",
+                plain(id)
             ),
         },
         output: Vec::new(),
@@ -214,8 +233,6 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
 
 fn unsaid(n: usize, j: &Judged) -> StopOut {
     let open = j.noted.iter().filter(|n| n.reason.is_none());
-    let say = "`jtac because \"<reason>\"`, in words a reviewer would accept, and it goes. If the \
-               change should not do this, undo it; do not reword the code to hide it.";
     StopOut {
         kind: "unsaid",
         what: match n {
@@ -225,22 +242,27 @@ fn unsaid(n: usize, j: &Judged) -> StopOut {
         why: "Each can be right, and whoever reads this change will ask. The reason is kept in \
               this clone's ledger with the change, and whoever gives it answers for it."
             .to_owned(),
-        how: match j.here {
-            true => format!("Say why: {say}"),
-            false => format!("Check out {}, then say why: {say}", &j.commit.hex()[..12]),
-        },
+        how:
+            "Say why: `jtac because \"<reason>\"`, in words a reviewer would accept, and it goes. \
+              If the change should not do this, undo it; do not reword the code to hide it."
+                .to_owned(),
         output: open.map(noted).collect(),
     }
 }
 
 /// A finding on one line, with the reason given for it.
 pub fn noted(n: &Noted) -> String {
-    let f = &n.finding;
-    let line = finding_line(f.rule.id(), f.severity, &f.path, f.line, &f.message);
+    let line = found(&n.finding);
     match &n.reason {
-        Some(reason) => plain(&format!("{line}; because: {reason}")),
-        None => plain(&line),
+        Some(reason) => format!("{line}; because: {}", plain(reason)),
+        None => line,
     }
+}
+
+/// A finding on one line.
+pub fn found(f: &Finding) -> String {
+    let line = finding_line(f.rule.id(), f.severity, &f.path, f.line, &f.message);
+    plain(&line)
 }
 
 /// Where one check stands, for a person.

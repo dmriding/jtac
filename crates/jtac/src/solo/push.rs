@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use jtac_gate::{Coverage, Decision, History, RefUpdate, exempt, settled};
 
-use super::ledger::{Asked, What};
+use super::ledger::What;
 use super::out::StopOut;
 use super::{Ask, Judged, Solo, out, refuse};
 use crate::refuse::Refusal;
@@ -112,7 +112,7 @@ fn judged(j: &Judged, stops: &[StopOut], r: &update::Ref, start: Instant) -> Wha
         ms: elapsed(start),
         checks: j.rows.iter().map(standing).collect(),
         stops: stops.iter().map(|s| s.kind.to_owned()).collect(),
-        findings: j.noted.iter().map(|n| Asked::of(&n.finding)).collect(),
+        findings: j.noted.iter().map(|n| n.asked.clone()).collect(),
     }
 }
 

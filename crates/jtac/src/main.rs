@@ -172,7 +172,7 @@ fn run(args: &[String], cwd: &Path, stdin: &Result<String, String>) -> Run {
         Some(Command::Release(a)) => Run::verdict(release::release(&a, cwd), a.json),
         Some(Command::Bench(a)) => Run::verdict(bench::bench(a.json), a.json),
         Some(Command::Because(a)) => Run::verdict(
-            solo::own(cwd, "because", |s, head| s.because(head, &a.reason, a.json)),
+            solo::own(cwd, "because", |s, head| s.because(head, &a)),
             a.json,
         ),
         Some(Command::Ledger(a)) => Run::verdict(

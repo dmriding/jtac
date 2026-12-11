@@ -175,6 +175,10 @@ pub struct BecauseArgs {
     /// The reason, in one sentence: it is kept for every finding that has none yet
     #[arg(value_name = "REASON")]
     pub reason: String,
+    /// Say it of this string instead, that it is no credential: a person's to say, in a
+    /// terminal no agent runs in
+    #[arg(long, value_name = "PATH:LINE")]
+    pub secret: Option<String>,
     /// Print the structure the text is rendered from, as JSON
     #[arg(long)]
     pub json: bool,
@@ -662,6 +666,7 @@ mod tests {
             cli.command,
             Some(Command::Because(BecauseArgs {
                 reason: "gone with the feature".into(),
+                secret: None,
                 json: false,
             }))
         );

@@ -1,5 +1,6 @@
 //! What the clone's own gate refuses to answer, in three parts (DESIGN.md section 12).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use jtac_checks::git::quoted;
@@ -52,6 +53,35 @@ pub fn no_reason() -> Refusal {
         "the reason is blank.",
         "It is what a reader of the change is told, so it has to say something.",
         "Run `jtac because \"<reason>\"` with one sentence that says why the change does this.",
+    )
+}
+
+/// An agent saying a string is no credential.
+pub fn a_persons(at: &str, marker: &str) -> Refusal {
+    Refusal::fence(
+        format!(
+            "`jtac because --secret` is for a person, and this is an agent session (`{marker}` is set)."
+        ),
+        "Whether a string opens something is known to whoever it belongs to, and a key cannot \
+         be taken back once it is pushed.",
+        format!(
+            "Ask them to run `jtac because --secret {} \"<reason>\"` in a terminal of their own, \
+             or take the string out.",
+            quoted(at, "<path>:<line>")
+        ),
+    )
+}
+
+/// `--secret` names no secret that stops a push.
+pub fn no_secret(at: &str, places: &BTreeSet<String>) -> Refusal {
+    let places: Vec<String> = places.iter().map(|p| plain(p)).collect();
+    Refusal::new(
+        format!("no secret stops a push at `{}`.", plain(at)),
+        "A reason is kept for one string in one file, so it has to name one that was found.",
+        match places.is_empty() {
+            true => "Run `jtac status`: no secret stops a push.".to_owned(),
+            false => format!("Name one of: {}.", places.join(", ")),
+        },
     )
 }
 
@@ -182,6 +212,9 @@ mod tests {
             }),
             ledger(path, &std::io::ErrorKind::PermissionDenied.into()),
             no_reason(),
+            no_secret("a.py:1", &BTreeSet::new()),
+            no_secret("a.py:1", &BTreeSet::from(["b.py:2".to_owned()])),
+            a_persons("a.py:1", "CLAUDECODE"),
             not_own("because"),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),

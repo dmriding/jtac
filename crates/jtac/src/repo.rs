@@ -123,6 +123,37 @@ pub fn push_remote(repo: &Path, short: Option<&str>) -> Result<String, RepoError
     Ok("origin".to_owned())
 }
 
+/// Whether `remote` is pushed to where it is fetched from, so that its tracking refs say what
+/// a push to it finds. A pair that differs in how it connects is one place.
+pub fn one_place(repo: &Path, remote: &str) -> Result<bool, RepoError> {
+    let urls = |push: &[&str]| {
+        let args = [&["remote", "get-url", "--all"], push, &["--", remote]].concat();
+        probe(repo, &args, 2)
+    };
+    let (Some(from), Some(to)) = (urls(&[])?, urls(&["--push"])?) else {
+        return Ok(false);
+    };
+    let from: Vec<String> = from.lines().map(place).collect();
+    Ok(to.lines().all(|url| from.contains(&place(url))))
+}
+
+/// `host/path` of a URL in any of the ways git spells one.
+fn place(url: &str) -> String {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((_, rest)) => (true, rest),
+        None => (false, url),
+    };
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    let at = rest[..host_end].rfind('@').map_or(0, |i| i + 1);
+    let rest = &rest[at..];
+    let rest = match scheme {
+        true => rest.to_owned(),
+        false => rest.replacen(':', "/", 1),
+    };
+    let rest = rest.trim_end_matches('/');
+    rest.strip_suffix(".git").unwrap_or(rest).to_owned()
+}
+
 pub fn upstream(repo: &Path) -> Result<Option<String>, RepoError> {
     probe(
         repo,
@@ -569,4 +600,30 @@ fn candidate(repo: &Path) -> Result<Option<(String, String)>, RepoError> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_spellings_of_one_place_are_one() {
+        let one = "example.com/team/app";
+        for url in [
+            "https://example.com/team/app.git",
+            concat!("https://user:", "word@example.com/team/app/"),
+            "ssh://git@example.com/team/app.git",
+            "git@example.com:team/app.git",
+            "example.com:team/app",
+        ] {
+            assert_eq!(place(url), one, "{url}");
+        }
+        for url in [
+            "https://example.com/fork/app",
+            "https://example.org/team/app",
+        ] {
+            assert_ne!(place(url), one, "{url}");
+        }
+        assert_eq!(place("/srv/app.git"), place("/srv/app"));
+    }
 }

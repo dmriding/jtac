@@ -8,6 +8,7 @@ use jtac_core::Severity;
 use regex::Regex;
 use std::sync::LazyLock;
 
+use super::change::split_lines;
 use super::report::Finding;
 use super::rule::Rule;
 use super::view::View;
@@ -32,7 +33,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
     (
-        "private key block",
+        PRIVATE_KEY,
         r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----",
     ),
     ("credential in URL", r"://[^/\s:@]+:([^/\s@]{4,})@"),
@@ -40,6 +41,26 @@ const TABLE: &[(&str, &str)] = &[
         "secret assignment",
         r#"(?i)\b[a-z0-9_.-]*(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)["']?\s*[:=]+\s*(?:["']([^"'\s]{8,})["']|([a-z0-9_\-+/=]{8,})(?:[\s;,"']|$))"#,
     ),
+];
+
+const PRIVATE_KEY: &str = "private key block";
+
+/// The shapes any made-up value takes.
+const GUESSED: &[&str] = &["credential in URL", "secret assignment"];
+
+const TEST_DIRS: &[&str] = &[
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "specs",
+    "testdata",
+    "fixtures",
+    "__fixtures__",
+    "mocks",
+    "__mocks__",
+    "e2e",
+    "cypress",
 ];
 
 /// A matched value starting with one of these is a reference, not a token.
@@ -89,27 +110,116 @@ pub(crate) fn shape(line: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn check(views: &[View]) -> Vec<Finding> {
+    found(views).into_iter().map(|(f, _)| f).collect()
+}
+
+/// Each finding with the text it is of: the line, or the whole of a private key, whose first
+/// line every key of its kind shares. No message and no file may carry it.
+pub(crate) fn found(views: &[View]) -> Vec<(Finding, String)> {
+    let one = |v: &View, n: u64, text: &str| {
+        let name = shape(text)?;
+        let rule = (Rule::Sec001, Severity::Blocker);
+        let finding = Finding::new(rule.0, rule.1, v.path(), n, message(name));
+        let text = match name == PRIVATE_KEY {
+            true => block(v.change.new_text().unwrap_or_default(), n),
+            false => text.trim().to_owned(),
+        };
+        Some((finding, text))
+    };
     views
         .iter()
-        .flat_map(|v| {
-            v.edit.added.iter().filter_map(move |(n, text)| {
-                shape(text).map(|name| {
-                    Finding::new(
-                        Rule::Sec001,
-                        Severity::Blocker,
-                        v.path(),
-                        *n,
-                        format!("credential-shaped string ({name})"),
-                    )
-                })
-            })
-        })
+        .flat_map(|v| (v.edit.added.iter()).filter_map(move |(n, text)| one(v, *n, text)))
         .collect()
+}
+
+fn message(name: &str) -> String {
+    format!("credential-shaped string ({name})")
+}
+
+/// Line `n` of `text` to the one that ends the key.
+fn block(text: &str, n: u64) -> String {
+    let skip = usize::try_from(n).unwrap_or(usize::MAX).saturating_sub(1);
+    let mut lines = Vec::new();
+    for line in split_lines(text).into_iter().skip(skip) {
+        lines.push(line.trim());
+        if line.contains("-----END") {
+            break;
+        }
+    }
+    lines.join("\n")
+}
+
+/// Whether what `f` found is likely made up: a test's or a fixture's, and of a shape no one
+/// issues, where a known prefix is a key whatever file it is in.
+pub fn made_up(f: &Finding) -> bool {
+    f.rule == Rule::Sec001
+        && GUESSED.iter().any(|name| f.message == message(name))
+        && in_tests(&f.path)
+}
+
+/// Wider than `Lang::is_test_path`, which answers for one language's source.
+fn in_tests(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let (name, dirs) = parts.split_last().unwrap_or((&"", &[]));
+    let stem = name.split('.').next().unwrap_or_default();
+    dirs.iter().any(|d| TEST_DIRS.contains(d))
+        || stem.starts_with("test_")
+        || ["_test", "_spec", "Test", "Tests", "Spec"]
+            .iter()
+            .any(|end| stem.ends_with(end))
+        || [".test.", ".spec."].iter().any(|mid| name.contains(mid))
+        || *name == "conftest.py"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_guess_in_a_test_is_made_up() {
+        let at = |path: &str, name: &str| {
+            made_up(&Finding::new(
+                Rule::Sec001,
+                Severity::Blocker,
+                path,
+                1,
+                message(name),
+            ))
+        };
+        for path in [
+            "tests/a.py",
+            "web/src/__tests__/a.ts",
+            "api/test/resources/app.yml",
+            "pkg/a_test.go",
+            "web/a.spec.ts",
+            "src/LoginTest.java",
+            "fixtures/users.json",
+            "conftest.py",
+        ] {
+            assert!(at(path, "secret assignment"), "{path}");
+            assert!(at(path, "credential in URL"), "{path}");
+            for issued in ["AWS access key id", PRIVATE_KEY, "Stripe key"] {
+                assert!(!at(path, issued), "{path} {issued}");
+            }
+        }
+        for path in [
+            "src/a.py",
+            "latest/a.ts",
+            "src/contest.rs",
+            "deploy/app.yml",
+        ] {
+            assert!(!at(path, "secret assignment"), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_private_key_is_told_from_another_by_more_than_its_first_line() {
+        let line = |end: &str| format!("-----{end} PRIVATE KEY-----");
+        let whole = format!("{}\nAAAA\n{}", line("BEGIN"), line("END"));
+        assert_eq!(block(&format!("a\n{whole}\nb\n"), 2), whole);
+        let cut = format!("{}\nAA", line("BEGIN"));
+        assert_eq!(block(&cut, 1), cut);
+    }
 
     #[test]
     fn credential_shapes() {

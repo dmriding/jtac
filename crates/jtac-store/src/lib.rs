@@ -23,6 +23,7 @@ use jtac_core::{CanonicalError, ReadError};
 
 pub use batch::Read;
 pub use cache::FileCache;
+pub use proofs::OnDisk;
 pub use refs::{Listed, PushOutcome, Pushed, Roots, Space, ref_name};
 pub use releases::{StoredRelease, release_ref};
 pub use roots::StoredRoot;

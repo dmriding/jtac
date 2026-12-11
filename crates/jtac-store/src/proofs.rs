@@ -11,6 +11,14 @@ use crate::{Store, StoreError, fs};
 
 const GITLINK: &[u8] = b"160000 ";
 
+/// What is on disk.
+pub struct OnDisk {
+    /// The tree a commit of it would hold.
+    pub tree: GitOid,
+    /// The files and submodules of that tree this work tree does not hold.
+    pub absent: Vec<String>,
+}
+
 impl Store {
     /// The run kept under `key`. One that cannot be read is a miss.
     pub fn proof(&self, key: &ProofKey) -> Option<Proof> {
@@ -27,13 +35,12 @@ impl Store {
         )
     }
 
-    /// The tree a commit of everything on disk would hold: what a check run now reads, under
-    /// the names git will give it. It is built in an index of its own, so neither the clone's
-    /// nor HEAD moves, and its objects belong to no ref, so no push carries them. An ignored
-    /// file, one only this clone excludes, and another repository inside this one are not in
-    /// it. The copy keeps its source's time: git reads a file as edited by it when the edit
+    /// What a check run now reads, under the names git will give it. The tree is built in an
+    /// index of its own, so neither the clone's nor HEAD moves, and its objects belong to no
+    /// ref, so no push carries them. An ignored file, one only this clone excludes, and another
+    /// repository inside this one are not in it. The copy keeps its source's time: git reads a file as edited by it when the edit
     /// came within one tick of the index.
-    pub fn on_disk(&self) -> Result<GitOid, StoreError> {
+    pub fn on_disk(&self) -> Result<OnDisk, StoreError> {
         std::fs::create_dir_all(&self.dir).map_err(StoreError::io(&self.dir))?;
         let scratch = tempfile::tempdir_in(&self.dir).map_err(StoreError::io(&self.dir))?;
         let index = scratch.path().join("index");
@@ -51,20 +58,22 @@ impl Store {
                 .map_err(StoreError::io(&index))?;
         }
         let at = index.to_string_lossy();
-        let hex = written(&self.repo, &at)?;
+        let (hex, absent) = written(&self.repo, &at)?;
         let format = if hex.len() == 40 { "sha1" } else { "sha256" };
-        format!("{format}:{hex}")
+        let tree = format!("{format}:{hex}")
             .parse()
             .map_err(|_| StoreError::Output {
                 what: format!("`git write-tree` answered `{hex}`"),
-            })
+            })?;
+        Ok(OnDisk { tree, absent })
     }
 }
 
-/// Bring the index at `index` to what is on disk and write its tree. Every mark that hides a
-/// file from git is cleared first: the check reads the disk, whatever the index says of it
+/// Bring the index at `index` to what is on disk and write its tree; with it, what is absent.
+/// Every mark that hides a file from git is cleared first where the file is there: the check
+/// reads the disk, whatever the index says of it
 /// (`a_file_git_was_told_to_hide_is_read_as_it_is_on_disk`).
-fn written(repo: &Path, index: &str) -> Result<String, GitError> {
+fn written(repo: &Path, index: &str) -> Result<(String, Vec<String>), GitError> {
     let run = |args: &[&str], stdin: Option<&[u8]>| {
         let args = [&["-c", "core.sparseCheckout=false"], args].concat();
         git_with(repo, &args, stdin, &[("GIT_INDEX_FILE", index)])
@@ -72,13 +81,22 @@ fn written(repo: &Path, index: &str) -> Result<String, GitError> {
     let entries = run(&["ls-files", "-s", "-v", "-z"], None)?;
     let mut hidden = Vec::new();
     let mut links = Vec::new();
+    let mut absent = Vec::new();
     for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
         let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        let name = String::from_utf8_lossy(path).into_owned();
+        let at = repo.join(&name);
+        let link = entry.get(2..).is_some_and(|e| e.starts_with(GITLINK));
+        let sparse = matches!(entry[0], b'S' | b's') && at.symlink_metadata().is_err();
+        if sparse || (link && at.is_dir() && !at.join(".git").exists()) {
+            absent.push(name);
+            continue;
+        }
         if matches!(entry[0], b'S' | b'a'..=b'z') {
             hidden.extend([path, b"\0"].concat());
         }
-        if entry.get(2..).is_some_and(|e| e.starts_with(GITLINK)) {
-            links.push(String::from_utf8_lossy(path).into_owned());
+        if link {
+            links.push(name);
         }
     }
     if !hidden.is_empty() {
@@ -102,11 +120,12 @@ fn written(repo: &Path, index: &str) -> Result<String, GitError> {
         mark_edited(&run, &links)?;
     }
     let hex = run(&["write-tree", "--missing-ok"], None)?;
-    Ok(String::from_utf8_lossy(&hex).trim().to_owned())
+    Ok((String::from_utf8_lossy(&hex).trim().to_owned(), absent))
 }
 
 /// A submodule with edits of its own has no commit to name, so it is given one nothing holds:
-/// what a check made of it is kept for no tree anyone could push.
+/// what a check made of it is kept for no tree anyone could push. What git does not track
+/// there is not an edit, or a build in it would stop every push.
 fn mark_edited(
     run: &impl Fn(&[&str], Option<&[u8]>) -> Result<Vec<u8>, GitError>,
     links: &[String],
@@ -115,7 +134,7 @@ fn mark_edited(
         "--literal-pathspecs",
         "diff-files",
         "--name-only",
-        "--ignore-submodules=none",
+        "--ignore-submodules=untracked",
         "-z",
         "--",
     ];

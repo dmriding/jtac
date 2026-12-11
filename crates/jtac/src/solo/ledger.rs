@@ -6,15 +6,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use jtac_checks::diff::Finding;
-use jtac_core::{Outcome, Ts};
+use jtac_checks::diff::{Finding, Rule};
+use jtac_core::{Outcome, Sha256Digest, Ts};
 use serde::{Deserialize, Serialize};
 
-use super::{Ask, Noted, Solo, now, refuse};
+use super::{Secret, Solo, now, out, refuse};
 use crate::Printed;
+use crate::cli::BecauseArgs;
 use crate::output::plain;
 use crate::refuse::Refusal;
-use crate::repo::Head;
+use crate::repo::{self, Head};
 
 const FILE: &str = "ledger.jsonl";
 
@@ -83,51 +84,62 @@ pub struct Run {
     pub ms: u64,
 }
 
-/// A finding someone answers for.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// A finding someone answers for, without the words of it: a message can quote the line it is
+/// of, and that line can hold a secret
+/// (`the_ledger_never_holds_the_text_of_what_was_found`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
     pub rule: String,
     pub path: String,
-    pub message: String,
+    /// What was found there, by digest.
+    pub about: Sha256Digest,
 }
 
 impl Asked {
+    /// The counts in a message move with every edit, and a file that was too long at 812 lines
+    /// is not a new one at 815, so they are left out. One in backticks is part of a name.
     pub fn of(f: &Finding) -> Self {
+        let count = |part: &str| part.replace(|c: char| c.is_ascii_digit(), "");
+        let parts = f.message.split('`').enumerate();
+        let words: Vec<String> = parts
+            .map(|(i, part)| match i % 2 {
+                0 => count(part),
+                _ => part.to_owned(),
+            })
+            .collect();
+        Self::about(f, &words.join("`"))
+    }
+
+    pub fn secret(s: &Secret) -> Self {
+        Self::about(&s.finding, &s.text)
+    }
+
+    fn about(f: &Finding, what: &str) -> Self {
         Self {
             rule: f.rule.id().to_owned(),
             path: f.path.clone(),
-            message: f.message.clone(),
+            about: Sha256Digest::of(what.as_bytes()),
         }
     }
+}
 
-    fn line(&self) -> String {
-        plain(&format!("{} {}: {}", self.rule, self.path, self.message))
-    }
+/// Each reason on record, with the branch it was given on.
+#[derive(Default)]
+pub struct Reasons(Vec<(String, Asked, String)>);
 
-    /// Whether a reason for one is a reason for the other: the counts in a message move with
-    /// every edit, and a file that was too long at 812 lines is not a new one at 815. One in
-    /// backticks is part of a name.
-    pub fn same(&self, other: &Self) -> bool {
-        let words = |s: &str| -> Vec<String> {
-            let count = |part: &str| part.replace(|c: char| c.is_ascii_digit(), "");
-            (s.split('`').enumerate())
-                .map(|(i, part)| {
-                    if i % 2 == 0 {
-                        count(part)
-                    } else {
-                        part.to_owned()
-                    }
-                })
-                .collect()
-        };
-        self.rule == other.rule
-            && self.path == other.path
-            && words(&self.message) == words(&other.message)
+impl Reasons {
+    /// The one last given for `asked` under one of `names`. What a string is does not change
+    /// with the branch it is on.
+    pub fn of(&self, asked: &Asked, names: &[String]) -> Option<String> {
+        let here = |on: &String| asked.rule == Rule::Sec001.id() || names.contains(on);
+        let given = |(on, one, _): &&(String, Asked, String)| one == asked && here(on);
+        (self.0.iter().rev().find(given)).map(|(_, _, reason)| reason.clone())
     }
 }
 
 impl Solo<'_> {
-    /// Add `what` to the record. One write of one line, so two sessions do not interleave.
+    /// Add `what` to the record. One write of one line, so two sessions do not interleave; the
+    /// line brings its own newline, so one cut short by a crash costs no other.
     pub fn record(&self, what: What) -> Result<(), Refusal> {
         let path = self.store.dir().join(FILE);
         let entry = Entry {
@@ -138,8 +150,8 @@ impl Solo<'_> {
             agent: crate::agent::here().map(str::to_owned),
             what,
         };
-        let mut line = serde_json::to_string(&entry).map_err(Refusal::internal)?;
-        line.push('\n');
+        let entry = serde_json::to_string(&entry).map_err(Refusal::internal)?;
+        let line = format!("\n{entry}");
         std::fs::create_dir_all(self.store.dir())
             .and_then(|()| {
                 std::fs::File::options()
@@ -169,65 +181,81 @@ impl Solo<'_> {
         Ok((lines.filter_map(read).collect(), unread))
     }
 
-    /// Each of `findings` with the reason last given for it under one of `names`.
-    pub fn answered(
-        &self,
-        findings: Vec<Finding>,
-        names: &[String],
-    ) -> Result<Vec<Noted>, Refusal> {
-        let mut given: Vec<(Asked, String)> = Vec::new();
-        if !findings.is_empty() {
-            let from = now()?.timestamp().as_second() - REASON_DAYS * DAY;
-            for e in self.recorded()?.0 {
-                let late = e.ts.timestamp().as_second() < from;
-                if let What::Because {
-                    branch,
-                    reason,
-                    findings,
-                } = e.what
-                    && !late
-                    && names.contains(&branch)
-                {
-                    given.extend(findings.into_iter().map(|f| (f, reason.clone())));
-                }
+    /// Every reason that still holds.
+    pub fn reasons(&self) -> Result<Reasons, Refusal> {
+        let from = now()?.timestamp().as_second() - REASON_DAYS * DAY;
+        let mut out = Reasons::default();
+        for e in self.recorded()?.0 {
+            let late = e.ts.timestamp().as_second() < from;
+            if let What::Because {
+                branch,
+                reason,
+                findings,
+            } = e.what
+                && !late
+            {
+                let each = findings.into_iter();
+                out.0
+                    .extend(each.map(|f| (branch.clone(), f, reason.clone())));
             }
         }
-        let why = |f: &Finding| {
-            let asked = Asked::of(f);
-            let last = given.iter().rev().find(|(one, _)| one.same(&asked));
-            last.map(|(_, reason)| reason.clone())
-        };
-        Ok((findings.into_iter())
-            .map(|finding| Noted {
-                reason: why(&finding),
-                finding,
-            })
-            .collect())
+        Ok(out)
     }
 
-    /// `jtac because`: keep `reason` for each finding of what is on disk that has none.
-    pub fn because(&self, head: &Head, reason: &str, json: bool) -> Result<Printed, Refusal> {
-        let reason = reason.trim().to_owned();
+    /// `jtac because`: keep the reason for each finding that has none, on disk or in HEAD, since
+    /// a push is stopped by the one and the next by the other. With `--secret`, for that alone.
+    pub fn because(&self, head: &Head, a: &BecauseArgs) -> Result<Printed, Refusal> {
+        let reason = a.reason.trim().to_owned();
         if reason.is_empty() {
             return Err(refuse::no_reason());
         }
-        let j = self.judge(head, self.on_disk()?, &Ask::default())?;
-        let open = j.noted.iter().filter(|n| n.reason.is_none());
-        let findings: Vec<Asked> = open.map(|n| Asked::of(&n.finding)).collect();
-        let what = What::Because {
-            branch: self.name(head)?,
-            reason,
-            findings,
+        if let (Some(at), Some(marker)) = (&a.secret, crate::agent::here()) {
+            return Err(refuse::a_persons(at, marker));
+        }
+        let ask = self.ask(&[])?;
+        let mut open: Vec<(Asked, String)> = Vec::new();
+        let mut places = BTreeSet::new();
+        let trees = BTreeSet::from([head.tree.hex(), self.on_disk()?.tree.hex()]);
+        for tree in trees {
+            let tree = repo::oid(&self.format, &tree).map_err(super::git)?;
+            let j = self.judge(head, tree, &ask)?;
+            let calls = j.noted.iter().filter(|n| n.reason.is_none());
+            let calls = calls.map(|n| (n.asked.clone(), out::noted(n)));
+            let secrets = (j.secrets.iter()).filter(|s| a.secret.as_ref() == Some(&s.place()));
+            let secrets = secrets.map(|s| (Asked::secret(s), out::found(&s.finding)));
+            let these: Vec<(Asked, String)> = match &a.secret {
+                None => calls.collect(),
+                Some(_) => secrets.collect(),
+            };
+            for (asked, line) in these {
+                if !open.iter().any(|(one, _)| *one == asked) {
+                    open.push((asked, line));
+                }
+            }
+            places.extend(j.secrets.iter().map(super::Secret::place));
+        }
+        if let (Some(at), true) = (&a.secret, open.is_empty()) {
+            return Err(refuse::no_secret(at, &places));
+        }
+        let branch = self.name(head)?;
+        let text = match open.is_empty() {
+            true => format!("nothing on {} needs a reason: none kept\n", plain(&branch)),
+            false => said(&branch, &reason, &open),
         };
-        let text = match json {
+        let what = What::Because {
+            branch,
+            reason,
+            findings: open.iter().map(|(asked, _)| asked.clone()).collect(),
+        };
+        let text = match a.json {
             true => crate::render::json(&Said {
                 v: V,
                 command: "because",
                 what: &what,
             })?,
-            false => said(&what),
+            false => text,
         };
-        if matches!(&what, What::Because { findings, .. } if !findings.is_empty()) {
+        if !open.is_empty() {
             self.record(what)?;
         }
         Ok(Printed::verdict(text, true))
@@ -263,30 +291,12 @@ struct Said<'a> {
     what: &'a What,
 }
 
-/// What `jtac because` did, for a person.
-fn said(what: &What) -> String {
-    let What::Because {
-        branch,
-        reason,
-        findings,
-    } = what
-    else {
-        unreachable!("only a reason is said");
-    };
-    let mut s = String::new();
-    if findings.is_empty() {
-        let _ = writeln!(s, "nothing on {} needs a reason: none kept", plain(branch));
-        return s;
+fn said(branch: &str, reason: &str, open: &[(Asked, String)]) -> String {
+    let mut s = format!("kept on {}: {}\n", plain(branch), plain(reason));
+    for (_, line) in open {
+        let _ = writeln!(s, "  {line}");
     }
-    let _ = writeln!(s, "kept on {}: {}", plain(branch), plain(reason));
-    for f in findings {
-        let _ = writeln!(s, "  {}", f.line());
-    }
-    let _ = writeln!(
-        s,
-        "It is on record as yours, and a reader of the change may ask. It clears no secret and \
-         no failed check."
-    );
+    s.push_str("It is on record as yours, and a reader of the change may ask.\n");
     s
 }
 
@@ -383,7 +393,7 @@ impl Tally {
             };
             let _ = writeln!(s, "  {} on {}: {}", e.ts, plain(branch), plain(reason));
             for f in findings {
-                let _ = writeln!(s, "     {}", f.line());
+                let _ = writeln!(s, "     {}", plain(&format!("{} {}", f.rule, f.path)));
             }
         }
         s
@@ -410,28 +420,31 @@ fn failed(outcome: Outcome) -> bool {
 mod tests {
     use super::*;
 
-    fn asked(rule: &str, path: &str, message: &str) -> Asked {
-        Asked {
-            rule: rule.into(),
+    fn asked(rule: Rule, path: &str, message: &str) -> Asked {
+        Asked::of(&Finding {
+            rule,
+            severity: jtac_core::Severity::Major,
             path: path.into(),
+            line: 0,
             message: message.into(),
-        }
+            preexisting: None,
+        })
     }
 
     #[test]
     fn a_reason_holds_for_the_same_finding_at_another_count_and_for_no_other() {
-        let one = asked("JT-SIZE-001", "a.ts", "812 lines, cap 800");
+        let one = asked(Rule::Size001, "a.ts", "812 lines, cap 800");
         let rows = [
-            (asked("JT-SIZE-001", "a.ts", "1015 lines, cap 800"), true),
-            (asked("JT-SIZE-001", "b.ts", "812 lines, cap 800"), false),
-            (asked("JT-SIZE-002", "a.ts", "812 lines, cap 800"), false),
-            (asked("JT-SIZE-001", "a.ts", "other words"), false),
+            (asked(Rule::Size001, "a.ts", "1015 lines, cap 800"), true),
+            (asked(Rule::Size001, "b.ts", "812 lines, cap 800"), false),
+            (asked(Rule::Size002, "a.ts", "812 lines, cap 800"), false),
+            (asked(Rule::Size001, "a.ts", "other words"), false),
         ];
         for (other, want) in rows {
-            assert_eq!(one.same(&other), want, "{other:?}");
+            assert_eq!(one == other, want, "{other:?}");
         }
-        let gone = |name: &str| asked("JT-TEST-001", "a.ts", &format!("test `{name}` removed"));
-        assert!(!gone("adds 1").same(&gone("adds 2")));
+        let gone = |name: &str| asked(Rule::Test001, "a.ts", &format!("test `{name}` removed"));
+        assert_ne!(gone("adds 1"), gone("adds 2"));
     }
 
     #[test]
@@ -454,7 +467,7 @@ mod tests {
                 ms: 400,
                 checks: BTreeMap::new(),
                 stops: stops.iter().map(|s| (*s).to_owned()).collect(),
-                findings: vec![asked("JT-TEST-001", "a.ts", "gone")],
+                findings: vec![asked(Rule::Test001, "a.ts", "gone")],
             })
         };
         let run = |outcome| Run {

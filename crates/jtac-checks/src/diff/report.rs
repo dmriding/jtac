@@ -95,11 +95,12 @@ pub fn report(
     }
 }
 
-/// What `JT-SEC-001` alone finds in `changes`: one commit's, where the rest of a change is not
-/// in question.
-pub fn secrets(changes: &[Change]) -> Vec<Finding> {
+/// What `JT-SEC-001` alone finds in `changes`, one commit's, where the rest of a change is not
+/// in question; each with the text it is of, for a caller that must know it again. The text
+/// is never shown and never written down.
+pub fn secrets(changes: &[Change]) -> Vec<(Finding, String)> {
     let views: Vec<View> = changes.iter().map(View::of).collect();
-    sec::check(&views)
+    sec::found(&views)
 }
 
 #[cfg(test)]
