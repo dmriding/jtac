@@ -70,6 +70,8 @@ pub trait Cache {
     /// Keep `entry` under `name`. A write that fails is an error, so a full disk is loud
     /// instead of a silent rerun forever.
     fn put(&mut self, name: Sha256Digest, entry: Entry) -> Result<(), CacheError>;
+    /// Drop the entry under `name`, if any.
+    fn remove(&mut self, name: &Sha256Digest) -> Result<(), CacheError>;
 }
 
 /// Why a cache could not store or look up a node.
@@ -101,19 +103,28 @@ impl Cache for MemoryCache {
         self.0.insert(name, entry);
         Ok(())
     }
+
+    fn remove(&mut self, name: &Sha256Digest) -> Result<(), CacheError> {
+        self.0.remove(name);
+        Ok(())
+    }
 }
 
-/// Keep `node` under `key` when it is the fresh pass `key` names. Returns whether it was kept.
+/// Keep `node` under `key` when it is the fresh pass `key` names; a run that did not pass ends
+/// the pass kept there. Returns whether it was kept.
 pub fn store(cache: &mut dyn Cache, key: &CacheKey, node: &Node) -> Result<bool, CacheError> {
-    if !key.names(node) {
-        return Ok(false);
+    let name = key.name()?;
+    let kept = key.names(node);
+    if kept {
+        let entry = Entry {
+            key: key.clone(),
+            node: node.clone(),
+        };
+        cache.put(name, entry)?;
+    } else if matches!(&node.body, Body::Check(b) if b.outcome != Outcome::Pass) {
+        cache.remove(&name)?;
     }
-    let entry = Entry {
-        key: key.clone(),
-        node: node.clone(),
-    };
-    cache.put(key.name()?, entry)?;
-    Ok(true)
+    Ok(kept)
 }
 
 /// The cached node for `key`, re-issued on `tree` at `now` as a hit. An entry that is not the
@@ -221,6 +232,25 @@ mod tests {
                 "{name}"
             );
             assert_eq!(cache.0.len(), usize::from(want), "{name}");
+        }
+    }
+
+    /// Otherwise the next plain `check` takes the pass a `--fresh` one just disproved.
+    #[test]
+    fn a_run_that_did_not_pass_ends_the_kept_pass() {
+        let pass = check(Outcome::Pass, "1.98.0");
+        let rows = [
+            (Outcome::Pass, true),
+            (Outcome::Fail, false),
+            (Outcome::Error, false),
+            (Outcome::Skipped, false),
+        ];
+        for (outcome, stands) in rows {
+            let mut cache = MemoryCache::default();
+            store(&mut cache, &key(&pass), &pass).unwrap();
+            store(&mut cache, &key(&pass), &check(outcome, "1.98.0")).unwrap();
+            let hit = lookup(&cache, &key(&pass), pass.tree, pass.ts).unwrap();
+            assert_eq!(hit.is_some(), stands, "{outcome:?}");
         }
     }
 

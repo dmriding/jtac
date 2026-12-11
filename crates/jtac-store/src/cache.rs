@@ -40,4 +40,14 @@ impl Cache for FileCache {
             },
         })
     }
+
+    fn remove(&mut self, name: &Sha256Digest) -> Result<(), CacheError> {
+        let path = self.path(name);
+        match std::fs::remove_file(&path) {
+            Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+                Err(CacheError::Io { path, source })
+            }
+            _ => Ok(()),
+        }
+    }
 }

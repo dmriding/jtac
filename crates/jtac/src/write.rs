@@ -10,7 +10,7 @@ use crate::judge::Judged;
 use crate::refuse::Refusal;
 
 /// Keep the resolved policy (its name is the policy hash, what `replay` reads it by), every
-/// capture and node, and only then each fresh pass in the cache, so an interrupted run never
+/// capture and node, and only then each fresh result in the cache, so an interrupted run never
 /// leaves a cache entry whose evidence is missing.
 pub fn evidence(
     store: &Store,

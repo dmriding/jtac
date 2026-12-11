@@ -65,6 +65,23 @@ fn monorepo(web: &str) -> Repo {
     repo
 }
 
+/// One check that passes while the branch `outside` exists, which no list can name.
+fn reads_outside(required: &str) -> Repo {
+    let repo = Repo::init(&[]);
+    let tool = known_tool(&repo);
+    let policy = format!(
+        "version = 3\n[checks.web]\nrun = [\"{tool}\", \"verify\", \"outside\"]\n\
+         reads = [\"web/**\"]\n{required}[files]\nunchecked = [\"**/*.md\"]\n"
+    );
+    repo.write(".jtac/policy.toml", policy.as_bytes());
+    repo.write(".gitignore", b"*.profraw\n");
+    repo.write("web/a.txt", b"one\n");
+    repo.commit("base");
+    keyed(&repo);
+    repo.git(&["branch", "outside"]);
+    repo
+}
+
 /// The ids of the checks that ran and were not a cached pass, the rules' own left out.
 fn fresh(v: &Value) -> Vec<String> {
     let checks = v["checks"].as_array().unwrap();
@@ -167,18 +184,7 @@ fn ci_takes_no_pass_from_the_files_a_check_reads() {
 /// that took its earlier pass; the way out CI prints is the one that works.
 #[test]
 fn ci_names_a_fresh_check_for_a_root_that_took_a_pass_it_does_not_reach() {
-    let repo = Repo::init(&[]);
-    let tool = known_tool(&repo);
-    let policy = format!(
-        "version = 3\n[checks.web]\nrun = [\"{tool}\", \"verify\", \"outside\"]\n\
-         reads = [\"web/**\"]\nrequired = false\n[files]\nunchecked = [\"**/*.md\"]\n"
-    );
-    repo.write(".jtac/policy.toml", policy.as_bytes());
-    repo.write(".gitignore", b"*.profraw\n");
-    repo.write("web/a.txt", b"one\n");
-    repo.commit("base");
-    keyed(&repo);
-    repo.git(&["branch", "outside"]);
+    let repo = reads_outside("required = false\n");
     repo.git(&["switch", "-qc", "feature"]);
     repo.write("web/a.txt", b"two\n");
     repo.commit("web");
@@ -230,6 +236,20 @@ fn a_fresh_check_takes_no_pass_and_leaves_its_own() {
     let every = ["all", "api", "web"];
     assert_eq!(cleared(&repo, &["check", "--fresh", "--json"]), every);
     assert!(cleared(&repo, CHECK).is_empty());
+}
+
+/// The refusals name plain `jtac check`, which would take back the pass `--fresh` disproved.
+#[test]
+fn a_fresh_check_that_fails_ends_the_pass_it_would_have_taken() {
+    let repo = reads_outside("");
+    cleared(&repo, CHECK);
+    repo.git(&["branch", "-D", "outside"]);
+    assert!(cleared(&repo, CHECK).is_empty());
+    for args in [&["check", "--fresh", "--json"], CHECK] {
+        let (code, v) = json(&repo, args);
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(fresh(&v), ["web"], "{v}");
+    }
 }
 
 /// Its passes are no tree's, so a preview neither takes one nor leaves one.

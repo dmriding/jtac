@@ -66,7 +66,7 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
         safe_integer(format!("checks.{id}.timeout_secs"), Some(*timeout_secs))?;
     }
     newer(p.version, !p.files.unchecked.is_empty(), || {
-        "files.unchecked".to_owned()
+        "[files]".to_owned()
     })?;
     let i = &p.integrity;
     safe_integer(
