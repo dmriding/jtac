@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use super::batch::objects;
 use super::change::{Blob, Change};
 
 /// A git call that could not answer. Every variant refuses; nothing falls back to an empty
@@ -29,6 +30,12 @@ pub enum GitError {
         /// Its stderr, first line.
         stderr: String,
     },
+    /// `cat-file --batch` output this reader could not follow, or an object it does not have.
+    #[error("git cat-file --batch: {what}")]
+    Batch {
+        /// What was wrong.
+        what: String,
+    },
     /// `diff --raw -z` output this reader could not follow.
     #[error("unreadable `git diff --raw` entry: {entry}")]
     Raw {
@@ -43,25 +50,35 @@ const SUBMODULE: &str = "160000";
 /// is absent, so a path that became or replaced a gitlink reads as deleted or added; an absent
 /// side is all zeroes in either object format.
 pub fn changes(repo: &Path, base: &str, tip: &str) -> Result<Vec<Change>, GitError> {
-    let raw = git(
-        repo,
-        &[
-            "diff",
-            "--raw",
-            "-M",
-            "-z",
-            "--no-abbrev",
-            "--no-color",
-            "--end-of-options",
-            base,
-            tip,
-            "--",
-        ],
-    )?;
+    changes_in(repo, base, tip, &[])
+}
+
+/// [`changes`] in `paths` alone; none is every path.
+pub fn changes_in(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    paths: &[String],
+) -> Result<Vec<Change>, GitError> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--raw",
+        "-M",
+        "-z",
+        "--no-abbrev",
+        "--no-color",
+        "--end-of-options",
+        base,
+        tip,
+        "--",
+    ];
+    args.extend(paths.iter().map(String::as_str));
+    let raw = git(repo, &args)?;
     let mut fields = raw
         .split(|&b| b == 0)
         .map(|f| String::from_utf8_lossy(f).into_owned());
-    let mut changes = Vec::new();
+    let mut raw = Vec::new();
     while let Some(entry) = fields.next() {
         if entry.is_empty() {
             continue;
@@ -86,20 +103,35 @@ pub fn changes(repo: &Path, base: &str, tip: &str) -> Result<Vec<Change>, GitErr
         } else {
             (None, first)
         };
-        let blob = |mode: &str, sha: &str| -> Result<Option<Blob>, GitError> {
-            if sha.bytes().all(|b| b == b'0') || mode == SUBMODULE {
-                return Ok(None);
-            }
-            Ok(Some(Blob::of(&git(repo, &["cat-file", "blob", sha])?)))
+        let side = |mode: &str, sha: &str| {
+            let none = sha.bytes().all(|b| b == b'0') || mode == SUBMODULE;
+            (!none).then(|| sha.to_owned())
         };
-        changes.push(Change {
-            path,
-            from,
-            old: blob(old_mode, old_sha)?,
-            new: blob(new_mode, new_sha)?,
-        });
+        raw.push((path, from, side(old_mode, old_sha), side(new_mode, new_sha)));
     }
-    Ok(changes)
+    let shas: Vec<String> = (raw.iter())
+        .flat_map(|(_, _, old, new)| [old, new])
+        .flatten()
+        .cloned()
+        .collect();
+    let mut blobs = objects(repo, &shas)?.into_iter().zip(&shas);
+    let mut blob = |side: Option<String>| match side.and_then(|_| blobs.next()) {
+        None => Ok(None),
+        Some((Some(object), _)) => Ok(Some(Blob::of(&object.bytes))),
+        Some((None, sha)) => Err(GitError::Batch {
+            what: format!("this clone does not hold {sha}"),
+        }),
+    };
+    raw.into_iter()
+        .map(|(path, from, old, new)| {
+            Ok(Change {
+                path,
+                from,
+                old: blob(old)?,
+                new: blob(new)?,
+            })
+        })
+        .collect()
 }
 
 /// The merge base of `a` and `b`.

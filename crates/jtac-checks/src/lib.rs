@@ -16,10 +16,10 @@ mod version;
 
 pub use cache::{Cache, CacheError, CacheKey, Entry, MemoryCache, disprove, lookup, store};
 pub use cached::{Checked, run_cached};
-pub use diff::git;
+pub use diff::{batch, git};
 pub use env::{allowed, scrub};
 pub use files::{Files, files};
-pub use proof::{Proof, ProofKey, absent};
+pub use proof::{Proof, ProofKey};
 pub use run::{CAPTURE_CAP, Context, NESTED_VAR, Ran, run, tool_version};
 pub use spec::{Spec, specs};
 pub use version::{PROBE_TIMEOUT, VERSION_CAP, first_line, probe_argv};

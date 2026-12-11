@@ -33,7 +33,7 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let repo = repo::root(cwd).map_err(|e| Refusal::repository(&e))?;
     let head = repo::head(&repo).map_err(|e| Refusal::no_head(&e))?;
     let store = Store::open(&repo).map_err(Refusal::store)?;
-    if let Some(solo) = Solo::open(&repo, &store, Some(&head))? {
+    if let Some(solo) = Solo::open(&repo, &store, &[&head])? {
         return solo.check(a, &head);
     }
     if let Some(id) = a.checks.first() {

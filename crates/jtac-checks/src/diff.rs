@@ -4,6 +4,7 @@
 
 mod add;
 mod attr;
+pub mod batch;
 mod change;
 mod ci;
 mod cmt;

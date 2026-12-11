@@ -13,6 +13,7 @@ use jtac_store::Store;
 
 use crate::hookfile::{self, Met};
 use crate::refuse::Refusal;
+use crate::repo::Head;
 use crate::rootpush::{GUARD, Range};
 use crate::solo::Solo;
 use crate::{coverage, repo, rootpush, update};
@@ -214,7 +215,8 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// One line under the clone's own gate, `None` where the team's judges it. A tag on no
+    /// One line under the clone's own gate, `None` where the team's judges it, as it does a
+    /// branch that holds its policy on the remote, whatever is pushed over it. A tag on no
     /// commit carries none, and is the team's to pass.
     fn solo(&self, line: &Line) -> Result<Option<(String, bool)>, Refusal> {
         let local = self.oid(line.local, line)?;
@@ -230,7 +232,9 @@ impl Ctx<'_> {
             remote_ref: line.remote_ref,
             old,
         };
-        match Solo::open(&self.repo, &self.store, tip.as_ref())? {
+        let was = old.and_then(|o| peel(o).ok());
+        let heads: Vec<&Head> = tip.iter().chain(&was).collect();
+        match Solo::open(&self.repo, &self.store, &heads)? {
             Some(solo) => solo.push(tip.as_ref(), &r).map(Some),
             None => Ok(None),
         }

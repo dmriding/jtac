@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use jtac_checks::git::{GitError, git};
 use jtac_core::{CanonicalError, ReadError};
 
-pub use batch::{Object, Read, git_objects};
+pub use batch::Read;
 pub use cache::FileCache;
 pub use refs::{Listed, PushOutcome, Pushed, Roots, Space, ref_name};
 pub use releases::{StoredRelease, release_ref};

@@ -85,7 +85,7 @@ pub fn status(cwd: &Path, json: bool) -> Result<Printed, Refusal> {
     let format = repo::format(&repo).map_err(|e| Refusal::repository(&e))?;
     let head = repo::peel(&repo, &format, "HEAD").map_err(|e| Refusal::no_head(&e))?;
     let store = Store::open(&repo).map_err(Refusal::store)?;
-    if let Some(solo) = Solo::open(&repo, &store, Some(&head))? {
+    if let Some(solo) = Solo::open(&repo, &store, &[&head])? {
         return solo.status(&head, json);
     }
     let upstream = repo::upstream(&repo).map_err(|e| Refusal::repository(&e))?;

@@ -44,6 +44,9 @@ pub struct Ran {
     pub stdout: Vec<u8>,
     /// Captured stderr, already cut at the cap.
     pub stderr: Vec<u8>,
+    /// No directory on the check's `PATH` holds its program, so nothing ran. One named by a
+    /// path is a file of the repository's, and its absence is a failure.
+    pub absent: bool,
 }
 
 struct Stream {
@@ -101,6 +104,8 @@ pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
     } else {
         execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left)
     };
+    let missing = matches!(&exec, Err(e) if e.kind() == io::ErrorKind::NotFound);
+    let absent = missing && !spec.argv[0].contains(['/', '\\']);
     let exec = exec.unwrap_or(Exec {
         exit: -1,
         finished: false,
@@ -128,6 +133,7 @@ pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
         },
         stdout: exec.stdout.bytes,
         stderr: exec.stderr.bytes,
+        absent,
     }
 }
 

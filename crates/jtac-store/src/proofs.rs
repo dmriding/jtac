@@ -1,11 +1,15 @@
 //! `proofs/<key name hex>`: the last run of a check on the files it read (DESIGN.md section
 //! 11.11), and the tree those files make on disk.
 
-use jtac_checks::git::git_with;
+use std::path::Path;
+
+use jtac_checks::git::{GitError, git_with};
 use jtac_checks::{Proof, ProofKey};
 use jtac_core::{GitOid, canonical_bytes, from_canonical};
 
 use crate::{Store, StoreError, fs};
+
+const GITLINK: &[u8] = b"160000 ";
 
 impl Store {
     /// The run kept under `key`. One that cannot be read is a miss.
@@ -26,20 +30,17 @@ impl Store {
     /// The tree a commit of everything on disk would hold: what a check run now reads, under
     /// the names git will give it. It is built in an index of its own, so neither the clone's
     /// nor HEAD moves, and its objects belong to no ref, so no push carries them. An ignored
-    /// file, or one only this clone excludes, is not in it. The copy keeps its source's time:
-    /// git reads a file as edited by it when the edit came within one tick of the index.
+    /// file, one only this clone excludes, and another repository inside this one are not in
+    /// it. The copy keeps its source's time: git reads a file as edited by it when the edit
+    /// came within one tick of the index.
     pub fn on_disk(&self) -> Result<GitOid, StoreError> {
         std::fs::create_dir_all(&self.dir).map_err(StoreError::io(&self.dir))?;
         let scratch = tempfile::tempdir_in(&self.dir).map_err(StoreError::io(&self.dir))?;
         let index = scratch.path().join("index");
-        let own = git_with(
-            &self.repo,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-            None,
-            &[],
-        )?;
+        let args = ["rev-parse", "--path-format=absolute", "--git-path", "index"];
+        let own = git_with(&self.repo, &args, None, &[])?;
         let own = String::from_utf8_lossy(&own);
-        let own = std::path::Path::new(own.trim_end_matches(['\n', '\r']));
+        let own = Path::new(own.trim_end_matches(['\n', '\r']));
         if own.exists() {
             std::fs::copy(own, &index).map_err(StoreError::io(own))?;
             let when = std::fs::metadata(own).and_then(|m| m.modified());
@@ -50,10 +51,7 @@ impl Store {
                 .map_err(StoreError::io(&index))?;
         }
         let at = index.to_string_lossy();
-        let env = [("GIT_INDEX_FILE", at.as_ref())];
-        git_with(&self.repo, &["add", "-A"], None, &env)?;
-        let hex = git_with(&self.repo, &["write-tree", "--missing-ok"], None, &env)?;
-        let hex = String::from_utf8_lossy(&hex).trim().to_owned();
+        let hex = written(&self.repo, &at)?;
         let format = if hex.len() == 40 { "sha1" } else { "sha256" };
         format!("{format}:{hex}")
             .parse()
@@ -61,4 +59,73 @@ impl Store {
                 what: format!("`git write-tree` answered `{hex}`"),
             })
     }
+}
+
+/// Bring the index at `index` to what is on disk and write its tree. Every mark that hides a
+/// file from git is cleared first: the check reads the disk, whatever the index says of it
+/// (`a_file_git_was_told_to_hide_is_read_as_it_is_on_disk`).
+fn written(repo: &Path, index: &str) -> Result<String, GitError> {
+    let run = |args: &[&str], stdin: Option<&[u8]>| {
+        let args = [&["-c", "core.sparseCheckout=false"], args].concat();
+        git_with(repo, &args, stdin, &[("GIT_INDEX_FILE", index)])
+    };
+    let entries = run(&["ls-files", "-s", "-v", "-z"], None)?;
+    let mut hidden = Vec::new();
+    let mut links = Vec::new();
+    for entry in entries.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        if matches!(entry[0], b'S' | b'a'..=b'z') {
+            hidden.extend([path, b"\0"].concat());
+        }
+        if entry.get(2..).is_some_and(|e| e.starts_with(GITLINK)) {
+            links.push(String::from_utf8_lossy(path).into_owned());
+        }
+    }
+    if !hidden.is_empty() {
+        for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
+            run(&["update-index", mark, "-z", "--stdin"], Some(&hidden))?;
+        }
+    }
+    run(&["add", "-u"], None)?;
+    let others = run(&["ls-files", "-o", "--exclude-standard", "-z"], None)?;
+    let mut new = Vec::new();
+    for path in others.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        if !path.ends_with(b"/") {
+            new.extend([path, b"\0"].concat());
+        }
+    }
+    if !new.is_empty() {
+        let args = ["update-index", "--add", "--remove", "-z", "--stdin"];
+        run(&args, Some(&new))?;
+    }
+    if !links.is_empty() {
+        mark_edited(&run, &links)?;
+    }
+    let hex = run(&["write-tree", "--missing-ok"], None)?;
+    Ok(String::from_utf8_lossy(&hex).trim().to_owned())
+}
+
+/// A submodule with edits of its own has no commit to name, so it is given one nothing holds:
+/// what a check made of it is kept for no tree anyone could push.
+fn mark_edited(
+    run: &impl Fn(&[&str], Option<&[u8]>) -> Result<Vec<u8>, GitError>,
+    links: &[String],
+) -> Result<(), GitError> {
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff-files",
+        "--name-only",
+        "--ignore-submodules=none",
+        "-z",
+        "--",
+    ];
+    args.extend(links.iter().map(String::as_str));
+    let edited = run(&args, None)?;
+    let width = run(&["rev-parse", "HEAD"], None)?.trim_ascii().len();
+    for path in edited.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path);
+        let entry = format!("160000,{},{path}", "1".repeat(width));
+        run(&["update-index", "--cacheinfo", &entry], None)?;
+    }
+    Ok(())
 }

@@ -2,23 +2,18 @@
 //! committed or not, and its result holds for the files it read, so one that passes before the
 //! commit is still good after it.
 
-use jtac_checks::{Proof, ProofKey, Ran, Spec, absent, run};
-use jtac_core::GitOid;
+use jtac_checks::{Files, Proof, ProofKey, Spec, files, run, specs};
+use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
 
-use super::{Judged, Row, Solo, now, out, refuse};
+use super::{Ask, Row, Solo, git, now, out, refuse};
 use crate::Printed;
 use crate::cli::CheckArgs;
 use crate::refuse::Refusal;
-use crate::repo::Head;
+use crate::repo::{self, Head};
 
 /// How many paths a note names before it counts the rest.
 const NAMED: usize = 5;
-
-/// Nothing a remote already holds is leaving again.
-fn unpushed() -> Vec<String> {
-    vec!["--not".to_owned(), "--remotes".to_owned()]
-}
 
 impl Solo<'_> {
     /// Run what the change still needs, then say whether a push of it would go.
@@ -46,96 +41,131 @@ impl Solo<'_> {
             }
         }
         let disk = self.on_disk()?;
-        let mut j = self.judge(head, disk, &a.checks, &unpushed())?;
+        let mut j = self.judge(head, disk, &self.ask(&a.checks)?)?;
         j.notes.extend(notes);
-        j.notes.extend(self.uncommitted(head, &disk, &j)?);
-        let shown = out::out("check", &j, self.store, &ran, !a.checks.is_empty());
+        let loose = self.loose(head, &disk)?;
+        j.loose = !loose.is_empty();
+        if j.loose {
+            j.notes.push(format!(
+                "this is about what is on disk, and a push sends commits. Not committed: {}. \
+                 Commit that and the answer stands, or set it aside and run `jtac check` again",
+                some(&loose)
+            ));
+        }
+        let shown = out::out("check", &j, self.store, &ran);
         Ok(Printed::verdict(out::render(&shown, a.json)?, shown.pass))
     }
 
     /// Whether a push of HEAD would go, with nothing run.
     pub fn status(&self, head: &Head, json: bool) -> Result<Printed, Refusal> {
-        let j = self.judge(head, head.tree, &[], &unpushed())?;
-        let shown = out::out("status", &j, self.store, &[], false);
+        let j = self.judge(head, head.tree, &self.ask(&[])?)?;
+        let shown = out::out("status", &j, self.store, &[]);
         Ok(Printed::verdict(out::render(&shown, json)?, shown.pass))
     }
 
-    fn on_disk(&self) -> Result<GitOid, Refusal> {
-        self.store.on_disk().map_err(Refusal::store)
+    /// What a plain `git push` from here would ask.
+    fn ask(&self, only: &[String]) -> Result<Ask, Refusal> {
+        let branch = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+        let branch = repo::probe(self.repo, &branch, 1).map_err(git)?;
+        let remote = repo::push_remote(self.repo, branch.as_deref()).map_err(git)?;
+        Ok(Ask {
+            only: only.to_vec(),
+            remote: Some(remote),
+            old: None,
+        })
     }
 
-    /// Run `spec` and keep what it came to, unless a file it reads changed under it: that run
-    /// is no one tree's. Returns the note that says so.
+    fn on_disk(&self) -> Result<GitOid, Refusal> {
+        self.store.on_disk().map_err(|e| refuse::unnamed(&e))
+    }
+
+    /// What check `id` reads of `tree`, and whether that is every file.
+    fn read(&self, id: &str, tree: GitOid) -> Result<(Files, bool), Refusal> {
+        let reads = &self.loaded.matchers.reads;
+        let (read, dead) = files(reads, id, tree, &self.listing(tree)?);
+        Ok((read, !dead.is_empty()))
+    }
+
+    /// Run `spec` and keep what it came to. A pass whose files changed under it is no one
+    /// tree's and is not kept; a failure is, for the files it started on, or the pass it
+    /// disproved would stand. A program that is not here changes nothing already known.
+    /// Returns the note a person needs.
     fn prove(&self, spec: &Spec) -> Result<Option<String>, Refusal> {
         let before = self.on_disk()?;
-        let ran = match super::here(self.repo, &spec.argv[0]) {
-            true => run(spec, &self.ctx),
-            false => Ran {
-                body: absent(spec),
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            },
-        };
+        let key = ProofKey::of(spec, self.read(&spec.id, before)?.0);
+        let mut ran = run(spec, &self.ctx);
+        let ts = now()?;
+        if ran.absent {
+            if (self.store.proof(&key)).is_some_and(|p| p.stands(&key, "", ts)) {
+                return Ok(None);
+            }
+            ran.body.outcome = Outcome::Skipped;
+        }
         let after = self.on_disk()?;
-        let reads = &self.loaded.matchers.reads;
-        let mut moved = self.changed(&before, &after)?;
-        moved.retain(|path| reads.reads(&spec.id, path));
-        if !moved.is_empty() {
-            return Ok(Some(format!(
-                "{} changed while check `{}` ran and it reads it, so that run counts for \
-                 nothing: run `jtac check` again. A file the check itself writes goes in \
-                 `.gitignore`, or in `.git/info/exclude` to keep that to this clone",
-                some(&moved),
-                spec.id
-            )));
+        let (read, every) = self.read(&spec.id, after)?;
+        let moved = read != key.files;
+        let note = match moved {
+            false => None,
+            true => {
+                let reads = &self.loaded.matchers.reads;
+                let mut paths = self.changed(&before, &after)?;
+                paths.retain(|path| every || reads.reads(&spec.id, path));
+                Some(format!(
+                    "{} changed while check `{}` ran and it reads it, so that run proves \
+                     nothing: run `jtac check` again. A file the check itself writes goes in \
+                     `.gitignore`, or in `.git/info/exclude` to keep that to this clone",
+                    some(&paths),
+                    spec.id
+                ))
+            }
+        };
+        if moved && ran.body.outcome == Outcome::Pass {
+            return Ok(note);
         }
         for bytes in [&ran.stdout, &ran.stderr] {
             self.store.put_blob(bytes).map_err(Refusal::store)?;
         }
-        let listing = match reads.any() {
-            true => crate::repo::listing(self.repo, &after).map_err(super::git)?,
-            false => Vec::new(),
-        };
-        let (files, _) = jtac_checks::files(reads, &spec.id, after, &listing);
         let proof = Proof {
-            key: ProofKey::of(spec, files),
+            key,
             body: ran.body,
-            ts: now()?,
+            ts,
         };
         self.store.put_proof(&proof).map_err(Refusal::store)?;
-        Ok(None)
+        Ok(note)
     }
 
-    /// The note for a pass that is not yet a commit's: the hook judges commits.
-    fn uncommitted(
-        &self,
-        head: &Head,
-        disk: &GitOid,
-        j: &Judged,
-    ) -> Result<Option<String>, Refusal> {
+    /// The files a check reads that are on disk and not in HEAD, whether or not the change
+    /// touches them: what is undone on disk and not in a commit is still pushed
+    /// (`a_break_undone_on_disk_alone_is_not_cleared`).
+    fn loose(&self, head: &Head, disk: &GitOid) -> Result<Vec<String>, Refusal> {
+        if head.tree == *disk {
+            return Ok(Vec::new());
+        }
         let reads = &self.loaded.matchers.reads;
-        let counted: Vec<&str> = (j.rows.iter())
-            .filter(|r| !matches!(r.check.standing, Standing::Untouched | Standing::Elsewhere))
-            .map(|r| r.check.id.as_str())
+        let (was, is) = (self.listing(head.tree)?, self.listing(*disk)?);
+        let ids: Vec<String> = (specs(&self.loaded.policy).into_iter())
+            .map(|s| s.id)
+            .filter(|id| files(reads, id, head.tree, &was).0 != files(reads, id, *disk, &is).0)
             .collect();
-        let mut paths = self.changed(&head.tree, disk)?;
-        paths.retain(|p| counted.iter().any(|id| reads.reads(id, p)));
-        Ok((!paths.is_empty()).then(|| {
-            format!(
-                "not committed, and a check above read it: {}. A push sends commits: commit that \
-                 and the pass stands, or set it aside and run `jtac check` again",
-                some(&paths)
-            )
-        }))
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all = self.changed(&head.tree, disk)?;
+        let read: Vec<String> = (all.iter())
+            .filter(|p| ids.iter().any(|id| reads.reads(id, p)))
+            .cloned()
+            .collect();
+        Ok(if read.is_empty() { all } else { read })
     }
 }
 
-/// Whether `check` runs a row's check now. A failure runs again: what it reads may be off
-/// this machine. One that failed before the change too waits to be named.
+/// Whether `check` runs a row's check now. A failure runs again, since what it reads may be
+/// off this machine, and so does one whose program was not here. One that failed before the
+/// change too waits to be named.
 fn due(row: &Row, a: &CheckArgs) -> bool {
     match row.check.standing {
-        Standing::Untouched | Standing::Elsewhere => false,
-        Standing::Unproved | Standing::Failed => true,
+        Standing::Untouched => false,
+        Standing::Unproved | Standing::Failed | Standing::Elsewhere => true,
         Standing::FailedBefore => a.fresh || !a.checks.is_empty(),
         Standing::Passed => a.fresh,
     }

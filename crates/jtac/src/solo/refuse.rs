@@ -34,6 +34,16 @@ pub fn policy(path: &Path, err: &PolicyError) -> Refusal {
     Refusal::new(what, why, format!("{how}, then run the command again."))
 }
 
+/// git cannot name everything on disk.
+pub fn unnamed(err: &jtac_store::StoreError) -> Refusal {
+    Refusal::new(
+        format!("git cannot read every file here: {err}."),
+        "A check's result stands for the files it read, so each of them needs a name.",
+        "Make the file git names one it can read, or list it in `.git/info/exclude`, which \
+         keeps that to this clone; then run the command again.",
+    )
+}
+
 /// The clone does not say what origin's default branch is.
 pub fn no_default(unnamed: &Unnamed) -> Refusal {
     Refusal::new(
@@ -135,6 +145,9 @@ mod tests {
         let rows = [
             unreadable(path, &std::io::ErrorKind::PermissionDenied.into()),
             policy(path, &bad),
+            unnamed(&jtac_store::StoreError::Output {
+                what: "nothing".into(),
+            }),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),
             no_default(&Unnamed::Remote(None)),

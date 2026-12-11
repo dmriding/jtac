@@ -193,7 +193,7 @@ fn a_pass_on_what_is_on_disk_stands_once_it_is_committed() {
     assert_eq!(code, 0, "{v}");
     let note = v["notes"][0].as_str().unwrap();
     assert!(
-        note.contains("read it: `web/a.txt`, `web/new.txt`."),
+        note.contains("Not committed: `web/a.txt`, `web/new.txt`."),
         "{note}"
     );
     assert_eq!(
@@ -251,10 +251,8 @@ fn a_secret_a_later_commit_took_out_still_stops_the_push() {
     repo.commit("take it out");
     let said = stopped(&repo, "feature");
     assert!(said.contains("JT-SEC-001"), "{said}");
-    assert!(
-        said.contains(&format!("git commit --fixup {}", &added[..12])),
-        "{said}"
-    );
+    let edit = format!("git rebase -i {}^`", &added[..12]);
+    assert!(said.contains(&edit), "{said}");
     assert!(!said.contains(&key), "{said}");
     repo.git(&["tag", "v1"]);
     assert!(
@@ -262,6 +260,15 @@ fn a_secret_a_later_commit_took_out_still_stops_the_push() {
         "a tag publishes it too"
     );
     repo.git(&["tag", "-d", "v1"]);
+    let sed = [("GIT_SEQUENCE_EDITOR", "sed -i.bak 1s/pick/edit/")];
+    let from = format!("{}^", &added[..12]);
+    repo.command_with("git", &["rebase", "-i", &from], &sed);
+    assert_eq!(
+        repo.git(&["rev-parse", "HEAD"]),
+        added,
+        "stopped where the fix said"
+    );
+    repo.git(&["rebase", "--abort"]);
     repo.git(&["reset", "-q", "--hard", "origin/main"]);
     repo.write("notes.md", format!("{key}\n").as_bytes());
     let (code, v) = json(&repo, &["check"]);
@@ -475,4 +482,277 @@ fn what_the_clones_own_gate_does_not_do_is_refused_by_name() {
     assert_eq!(r.code, 2);
     assert!(r.stderr.contains(".git/jtac/policy.toml"), "{}", r.stderr);
     assert!(stopped(&repo, "feature").contains(".git/jtac/policy.toml"));
+}
+
+#[test]
+fn a_check_named_passes_only_when_it_ran_and_passed() {
+    let policy = "version = 3\n\
+        [checks.e2e]\nci = { workflow = \".github/workflows/ci.yml\" }\n\
+        [checks.gone]\nrun = [\"no-such-program-here\"]\n\
+        [checks.ok]\nrun = [\"git\", \"--version\"]\n\
+        [checks.loose]\nrun = [\"git\", \"cat-file\", \"-t\", \"nope\"]\nrequired = false\n";
+    let (_origin, repo) = clone_with(policy);
+    for (id, code) in [("e2e", 1), ("gone", 1), ("loose", 1), ("ok", 0)] {
+        let (got, v) = json(&repo, &["check", id]);
+        let banner = if code == 0 { "PASS" } else { "ABORT" };
+        assert_eq!((got, &v["banner"]), (code, &banner.into()), "{id}: {v}");
+    }
+}
+
+#[test]
+fn a_break_undone_on_disk_alone_is_not_cleared() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("break it");
+    repo.write("web/a.txt", b"good\n");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"PASS".into()), "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(note.contains("Not committed: `web/a.txt`."), "{note}");
+    stopped(&repo, "feature");
+    repo.commit("mend it");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn another_repository_inside_this_one_is_no_file_of_it() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    repo.git(&["worktree", "add", "-q", "-b", "other", "nested/linked"]);
+    repo.git(&["init", "-q", "nested/empty"]);
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"CLEARED HOT".into()), "{v}");
+    gone(&repo, "feature");
+}
+
+/// A check reads the disk, so a pass is never kept for what only the index or HEAD holds.
+#[test]
+fn a_file_git_was_told_to_hide_is_read_as_it_is_on_disk() {
+    let policy =
+        "version = 3\n[checks.web]\nrun = [\"git\", \"--version\"]\nreads = [\"web/**\"]\n";
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        let (_origin, repo) = clone_with(policy);
+        repo.write("web/a.txt", b"never checked\n");
+        repo.commit("web");
+        repo.git(&["update-index", mark, "web/a.txt"]);
+        let listed = repo.git(&["ls-files", "-v", "web/a.txt"]);
+        repo.write("web/a.txt", b"only here\n");
+        let (_, v) = json(&repo, &["check"]);
+        assert_eq!(v["banner"], "PASS", "{mark}: {v}");
+        stopped(&repo, "feature");
+        assert_eq!(repo.git(&["ls-files", "-v", "web/a.txt"]), listed, "{mark}");
+    }
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"never checked\n");
+    repo.commit("web");
+    repo.git(&["sparse-checkout", "set", "api"]);
+    assert!(!repo.path().join("web/a.txt").exists());
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(v["banner"], "PASS", "{v}");
+    stopped(&repo, "feature");
+    assert!(!repo.path().join("web/a.txt").exists());
+}
+
+#[test]
+fn a_submodule_edited_in_place_is_proved_for_no_commit() {
+    let policy = "version = 3\n[checks.all]\nrun = [\"git\", \"--version\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    let sub = Repo::init(&[]);
+    sub.write("a.txt", b"one\n");
+    sub.commit("sub");
+    let from = sub.path().to_string_lossy().into_owned();
+    let allow = ["-c", "protocol.file.allow=always"];
+    repo.git(&[&allow[..], &["submodule", "--quiet", "add", &from, "sub"]].concat());
+    repo.commit("sub");
+    repo.write("sub/a.txt", b"edited\n");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(v["banner"], "PASS", "{v}");
+    stopped(&repo, "feature");
+    repo.write("sub/a.txt", b"one\n");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(v["banner"], "CLEARED HOT", "{v}");
+}
+
+#[test]
+fn a_branch_that_holds_the_teams_policy_keeps_its_fence() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.git(&["switch", "-qc", "release"]);
+    let policy = "version = 1\n[fences]\nprotected_branches = [\"release\"]\n";
+    other.write(".jtac/policy.toml", policy.as_bytes());
+    let held = other.commit("the team's");
+    other.git(&["push", "-q", "origin", "release"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    let said = stopped(&repo, ":release");
+    assert!(said.contains("deletes a protected branch"), "{said}");
+    stopped(&repo, "+origin/main:release");
+    assert_eq!(origin.git(&["rev-parse", "release"]), held);
+}
+
+#[cfg(unix)]
+fn script(repo: &Repo, path: &str, text: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = repo.write(path, format!("#!/bin/sh\n{text}\n").as_bytes());
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tool.to_string_lossy().into_owned()
+}
+
+/// What a run knows less of changes nothing: one that wrote where it reads, one whose program
+/// was not there.
+#[cfg(unix)]
+#[test]
+fn a_failure_stands_until_the_check_passes() {
+    let repo_of = |run: &str, reads: &str| {
+        clone_with(&format!(
+            "version = 3\n[checks.web]\nrun = [\"{run}\"]\n{reads}"
+        ))
+    };
+    let (_origin, repo) = repo_of("./.git/tool", "reads = [\"web/**\"]\n");
+    let text = "[ -f .git/broken ] && { echo x >> web/log; exit 1; }\nexit 0";
+    script(&repo, ".git/tool", text);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    repo.write(".git/broken", b"");
+    assert_eq!(json(&repo, &["check", "--fresh"]).0, 1);
+    repo.remove("web/log");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("check `web` failed"), "{said}");
+
+    let (_origin, repo) = repo_of("sometool", "");
+    script(&repo, ".git/bin/sometool", "exit 1");
+    let path = std::env::var("PATH").unwrap();
+    let with = format!("{}:{path}", repo.path().join(".git/bin").display());
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let exe = env!("CARGO_BIN_EXE_jtac");
+    let out = repo.command_with(exe, &["check"], &[("PATH", &with)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json(&repo, &["check"]).0, 1, "not here is not a pass");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("check `web` failed"), "{said}");
+}
+
+/// The run's own `PATH` is the one that finds the program.
+#[cfg(unix)]
+#[test]
+fn a_check_whose_own_path_holds_its_program_is_run() {
+    let (_origin, repo) = clone_with("version = 3\n");
+    let tool = script(&repo, ".git/bin/sometool", "exit 0");
+    let bin = tool.strip_suffix("/sometool").unwrap();
+    let policy = format!(
+        "version = 3\n[checks.web]\nrun = [\"sometool\"]\nenv = {{ PATH = \"{bin}:/usr/bin:/bin\" }}\n"
+    );
+    own_gate(&repo, &policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, standing(&v, "web")), (0, "passed"), "{v}");
+}
+
+/// Nobody rewrites the default branch to push a branch off it.
+#[test]
+fn a_secret_on_origins_default_branch_is_no_push_to_a_forks() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    other.write("theirs.md", format!("{key}\n").as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["pull", "-q", "--ff-only", "origin", "main"]);
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    let fork = Repo::bare(&[]);
+    let at = fork.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "fork", &at]);
+    let r = ran(&repo, "git", &["push", "fork", "feature"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = ran(&repo, "git", &["push", &at, "feature:again"]);
+    assert_eq!(r.code, 0, "by its URL: {}", r.stderr);
+}
+
+#[test]
+fn a_secret_only_another_remote_holds_stops_a_push_elsewhere() {
+    let (origin, repo) = cloned();
+    let private = Repo::bare(&[]);
+    let at = private.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "private", &at]);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    repo.commit("notes");
+    repo.git(&["push", "-q", "--no-verify", "private", "feature"]);
+    assert!(stopped(&repo, "feature").contains("JT-SEC-001"));
+    let url = origin.path().to_string_lossy().into_owned();
+    let r = ran(&repo, "git", &["push", &url, "feature"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("JT-SEC-001"), "{}", r.stderr);
+}
+
+#[test]
+fn a_secret_only_a_merge_holds_stops_the_push() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.write("README.md", b"theirs\n");
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.write("README.md", b"mine\n");
+    repo.commit("mine");
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.command("git", &["merge", "-q", "origin/main"]);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("README.md", format!("both\n{key}\n").as_bytes());
+    repo.commit("merge");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("JT-SEC-001 blocker README.md:2"), "{said}");
+}
+
+/// A pattern that matches nothing makes its check read every file, what another's list names
+/// among them.
+#[test]
+fn a_check_that_reads_every_file_is_not_kept_when_any_of_them_changed() {
+    let policy = "version = 3\n\
+        [checks.web]\nrun = [\"git\", \"config\", \"-f\", \"api/out\", \"a.b\", \"c\"]\nreads = [\"web/**\", \"wbe/**\"]\n\
+        [checks.api]\nrun = [\"git\", \"--version\"]\nreads = [\"api/**\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "web"]);
+    assert_eq!((code, standing(&v, "web")), (1, "unproved"), "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("`api/out` changed while check `web` ran"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_branch_that_is_not_checked_out_is_told_to_be() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    let tip = repo.commit("web");
+    repo.git(&["switch", "-q", "main"]);
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains(&format!("Check out {}", &tip[..12])),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_git_cannot_read_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_origin, repo) = cloned();
+    let shut = repo.write("shut.txt", b"x\n");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&shut).is_ok() {
+        return;
+    }
+    let r = jtac(&repo, &["check"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("shut.txt"), "{}", r.stderr);
+    assert!(r.stderr.contains(".git/info/exclude"), "{}", r.stderr);
+    repo.write(".git/info/exclude", b"shut.txt\n");
+    assert_eq!(jtac(&repo, &["check"]).code, 0);
 }

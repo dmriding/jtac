@@ -68,6 +68,22 @@ struct Judged {
     noted: Vec<Finding>,
     notes: Vec<String>,
     stops: Vec<Stop>,
+    /// Checks were named, and nothing else was asked.
+    named: bool,
+    /// HEAD is what was judged, so `jtac check` here answers for it.
+    here: bool,
+    /// What was judged is on disk and not all of it in HEAD.
+    loose: bool,
+}
+
+/// What is asked of a change.
+struct Ask {
+    /// The checks named; none is every one.
+    only: Vec<String>,
+    /// The remote it would go to, by name.
+    remote: Option<String>,
+    /// What the ref there holds now, when this clone has it.
+    old: Option<GitOid>,
 }
 
 fn git(e: impl Into<RepoError>) -> Refusal {
@@ -80,19 +96,22 @@ fn now() -> Result<Ts, Refusal> {
 
 impl<'a> Solo<'a> {
     /// This clone's gate, `None` where the team's is: in a tree that holds
-    /// `.jtac/policy.toml`, be it `tip`'s or origin's default branch's, so a file in `.git`
-    /// turns no team's gate off (`a_policy_in_a_commit_outranks_the_clones_own`).
+    /// `.jtac/policy.toml`, be it one of `heads`, the commits at hand, or origin's default
+    /// branch, so a file in `.git` turns no team's gate off
+    /// (`a_policy_in_a_commit_outranks_the_clones_own`).
     pub fn open(
         repo: &'a Path,
         store: &'a Store,
-        tip: Option<&Head>,
+        heads: &[&Head],
     ) -> Result<Option<Self>, Refusal> {
         let held = |head: &Head| {
             let entry = repo::entry_at(repo, &head.tree.hex(), POLICY_PATH).map_err(git)?;
             Ok::<_, Refusal>(entry != Entry::None)
         };
-        if tip.map(held).transpose()?.unwrap_or(false) {
-            return Ok(None);
+        for head in heads {
+            if held(head)? {
+                return Ok(None);
+            }
         }
         let path = store.dir().join(FILE);
         let text = match std::fs::read_to_string(&path) {
@@ -171,11 +190,7 @@ impl<'a> Solo<'a> {
         notes: &mut Vec<String>,
     ) -> Result<Vec<Row>, Refusal> {
         let reads = &self.loaded.matchers.reads;
-        let list = |tree| match reads.any() {
-            true => repo::listing(self.repo, &tree).map_err(git),
-            false => Ok(Vec::new()),
-        };
-        let (was, is) = (list(base)?, list(tree)?);
+        let (was, is) = (self.listing(base)?, self.listing(tree)?);
         let mut runs: BTreeMap<String, Spec> = specs(&self.loaded.policy)
             .into_iter()
             .map(|s| (s.id.clone(), s))
@@ -233,7 +248,6 @@ impl<'a> Solo<'a> {
         let standing = match &proof {
             None => Standing::Unproved,
             Some(p) if p.body.outcome == Outcome::Pass => Standing::Passed,
-            Some(p) if !failed(p) && here(self.repo, &spec.argv[0]) => Standing::Unproved,
             Some(p) if !failed(p) => Standing::Elsewhere,
             Some(_) if before != after && on(before).is_some_and(|p| failed(&p)) => {
                 Standing::FailedBefore
@@ -243,19 +257,14 @@ impl<'a> Solo<'a> {
         Ok((standing, proof))
     }
 
-    /// Judge `tree`, `tip`'s own or what is on disk over it. `leaving` is the `rev-list` words
-    /// that leave out the commits already on the remote.
-    fn judge(
-        &self,
-        tip: &Head,
-        tree: GitOid,
-        only: &[String],
-        leaving: &[String],
-    ) -> Result<Judged, Refusal> {
+    /// Judge `tree`, `tip`'s own or what is on disk over it.
+    fn judge(&self, tip: &Head, tree: GitOid, ask: &Ask) -> Result<Judged, Refusal> {
         let span = self.span(tip)?;
         let mut notes = Vec::new();
-        let rows = self.rows(span.tree, tree, only, &mut notes)?;
-        let secrets = secrets::leaving(self.repo, tip, &tree, leaving).map_err(git)?;
+        let rows = self.rows(span.tree, tree, &ask.only, &mut notes)?;
+        let secrets =
+            secrets::leaving(self.repo, tip, &tree, &left_out(&span, ask)).map_err(git)?;
+        let head = repo::head(self.repo).map_err(git)?;
         let integrity = &self.loaded.policy.integrity;
         let changed = changes(self.repo, &span.tree.hex(), &tree.hex()).map_err(git)?;
         let found = report(integrity, &self.loaded.matchers, &changed, Adoption::None).findings;
@@ -273,7 +282,18 @@ impl<'a> Solo<'a> {
             secrets,
             noted: found.into_iter().filter(asks).collect(),
             notes,
+            named: !ask.only.is_empty(),
+            here: head.commit == tip.commit,
+            loose: false,
         })
+    }
+
+    /// `tree`'s files, where a check's list makes them matter.
+    fn listing(&self, tree: GitOid) -> Result<Vec<u8>, Refusal> {
+        match self.loaded.matchers.reads.any() {
+            true => repo::listing(self.repo, &tree).map_err(git),
+            false => Ok(Vec::new()),
+        }
     }
 
     /// The paths that differ between two trees.
@@ -296,21 +316,18 @@ impl<'a> Solo<'a> {
     }
 }
 
-/// Whether this machine has the program a check runs. Only `jtac check` may say it has not:
-/// a hook in a shell with another `PATH` would call every check someone else's
-/// (`a_shell_that_cannot_see_a_tool_lets_no_check_through`).
-fn here(repo: &Path, program: &str) -> bool {
-    if program.contains(['/', '\\']) {
-        return repo.join(program).exists();
-    }
-    let endings = std::env::var("PATHEXT").unwrap_or_default();
-    let names: Vec<String> = std::iter::once(program.to_owned())
-        .chain(
-            endings
-                .split(';')
-                .map(|e| format!("{program}{}", e.to_lowercase())),
-        )
-        .collect();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| names.iter().any(|n| dir.join(n).is_file()))
+/// The `rev-list` words for the commits that are not this push's: what origin's default branch
+/// holds, whatever the remote, since nobody rewrites that, and what the remote is known to.
+/// What only some other remote holds is this push's
+/// (`a_secret_only_another_remote_holds_stops_a_push_elsewhere`).
+fn left_out(span: &Span, ask: &Ask) -> Vec<String> {
+    let mut words = vec!["--not".to_owned()];
+    words.extend(
+        span.commit
+            .is_some()
+            .then(|| "refs/remotes/origin/HEAD".to_owned()),
+    );
+    words.extend(ask.old.map(|o| o.hex()));
+    words.extend(ask.remote.as_ref().map(|name| format!("--remotes={name}")));
+    words
 }

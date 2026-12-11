@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use jtac_checks::diff::Finding;
-use jtac_checks::diff::git::{GitError, changes, git, git_with};
+use jtac_checks::diff::git::{GitError, changes, changes_in, git, git_with};
 use jtac_checks::diff::secrets;
 use jtac_core::GitOid;
 
@@ -41,7 +41,11 @@ pub fn leaving(
     for line in listed.lines() {
         let (commit, parents) = line.split_once(' ').unwrap_or((line, ""));
         let parents: Vec<&str> = parents.split_whitespace().collect();
-        if parents.len() > 1 && clean_merge(repo, commit)? {
+        let own = match parents.len() > 1 {
+            true => merged(repo, commit)?,
+            false => Vec::new(),
+        };
+        if parents.len() > 1 && own.is_empty() {
             continue;
         }
         let from: Vec<String> = match parents.is_empty() {
@@ -50,7 +54,7 @@ pub fn leaving(
         };
         let mut found: Option<Vec<Finding>> = None;
         for parent in &from {
-            let these = secrets(&changes(repo, parent, commit)?);
+            let these = secrets(&changes_in(repo, parent, commit, &own)?);
             found = Some(match found {
                 None => these,
                 Some(all) => all.into_iter().filter(|f| these.contains(f)).collect(),
@@ -78,15 +82,21 @@ pub fn empty_tree(repo: &Path) -> Result<String, GitError> {
     Ok(String::from_utf8_lossy(&hex).trim().to_owned())
 }
 
-/// Whether every file of a merge is one of its parents'.
-fn clean_merge(repo: &Path, commit: &str) -> Result<bool, GitError> {
+/// The files of a merge that are none of its parents'.
+fn merged(repo: &Path, commit: &str) -> Result<Vec<String>, GitError> {
     let args = [
         "diff-tree",
         "-c",
         "-r",
+        "-z",
         "--name-only",
         "--no-commit-id",
         commit,
     ];
-    Ok(git(repo, &args)?.is_empty())
+    let out = git(repo, &args)?;
+    let path = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+    Ok((out.split(|b| *b == 0))
+        .filter(|p| !p.is_empty())
+        .map(path)
+        .collect())
 }

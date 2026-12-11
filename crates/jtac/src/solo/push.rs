@@ -3,9 +3,9 @@
 
 use std::fmt::Write;
 
-use jtac_gate::{Coverage, Decision, RefUpdate, exempt, settled};
+use jtac_gate::{Coverage, Decision, History, RefUpdate, exempt, settled};
 
-use super::{Solo, out, refuse};
+use super::{Ask, Solo, out, refuse};
 use crate::refuse::Refusal;
 use crate::repo::Head;
 use crate::update;
@@ -40,7 +40,14 @@ impl Solo<'_> {
         let Some(tip) = tip else {
             return Ok(deleted());
         };
-        let j = self.judge(tip, tip.tree, &[], &left_out(r.remote))?;
+        let ask = Ask {
+            only: Vec::new(),
+            remote: r.remote.map(str::to_owned),
+            old: r
+                .old
+                .filter(|_| matches!(history, History::FastForward | History::Rewinds)),
+        };
+        let j = self.judge(tip, tip.tree, &ask)?;
         let mut said = String::new();
         for stop in out::stops(&j, self.store) {
             let mut what = format!("{}: {}", r.remote_ref, stop.what);
@@ -58,11 +65,4 @@ impl Solo<'_> {
         }
         Ok((said, j.stops.is_empty()))
     }
-}
-
-/// The `rev-list` words that leave out what `remote` already holds; a push that names a URL
-/// has no tracking refs, so what any remote holds is left out.
-fn left_out(remote: Option<&str>) -> Vec<String> {
-    let on = remote.map_or("--remotes".to_owned(), |name| format!("--remotes={name}"));
-    vec!["--not".to_owned(), on]
 }

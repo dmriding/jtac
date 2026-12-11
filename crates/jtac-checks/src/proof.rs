@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use jtac_core::{CanonicalError, Capture, CheckBody, Outcome, Sha256Digest, Ts, canonical_digest};
+use jtac_core::{CanonicalError, CheckBody, Sha256Digest, Ts, canonical_digest};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::MAX_AGE_SECS;
@@ -68,28 +68,10 @@ impl Proof {
     }
 }
 
-/// The body of a check whose program this machine does not have: never a pass.
-pub fn absent(spec: &Spec) -> CheckBody {
-    let nothing = Capture {
-        sha: Sha256Digest::of(b""),
-        bytes: 0,
-        truncated: false,
-    };
-    CheckBody {
-        id: spec.id.clone(),
-        argv: spec.argv.clone(),
-        tool_version: String::new(),
-        exit: -1,
-        outcome: Outcome::Skipped,
-        stdout: nothing.clone(),
-        stderr: nothing,
-        duration_ms: 0,
-        cached_from: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use jtac_core::{Capture, Outcome};
+
     use super::*;
 
     fn proof(tool_version: &str) -> Proof {
@@ -99,12 +81,23 @@ mod tests {
             timeout: std::time::Duration::from_secs(1),
             env: BTreeMap::new(),
         };
+        let nothing = Capture {
+            sha: Sha256Digest::of(b""),
+            bytes: 0,
+            truncated: false,
+        };
         Proof {
             key: ProofKey::of(&spec, Files::Read(Sha256Digest::of(b"files"))),
             body: CheckBody {
                 tool_version: tool_version.into(),
                 outcome: Outcome::Pass,
-                ..absent(&spec)
+                id: spec.id.clone(),
+                argv: spec.argv.clone(),
+                exit: 0,
+                stdout: nothing.clone(),
+                stderr: nothing,
+                duration_ms: 1,
+                cached_from: None,
             },
             ts: "2026-10-10T18:30:00Z".parse().unwrap(),
         }

@@ -7,9 +7,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use jtac_checks::batch::objects;
 use jtac_checks::diff::git::{GitError, git, merge_base};
 use jtac_core::GitOid;
-use jtac_store::{StoreError, git_objects};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::claude;
@@ -296,13 +296,7 @@ pub enum Held {
 /// of a blob is a file to neither
 /// (`a_file_entry_that_names_no_blob_is_a_file_to_neither_the_gate_nor_the_reader`).
 pub fn held(repo: &Path, ids: &[String]) -> Result<Vec<Held>, RepoError> {
-    let read = git_objects(repo, ids).map_err(|e| match e {
-        StoreError::Git(e) => RepoError::Git(e),
-        other => RepoError::Answer {
-            what: other.to_string(),
-        },
-    })?;
-    Ok(read
+    Ok(objects(repo, ids)?
         .into_iter()
         .map(|object| match object {
             Some(o) if o.kind == "blob" => Held::Blob(o.bytes),

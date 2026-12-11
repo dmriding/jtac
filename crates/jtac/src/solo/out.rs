@@ -61,16 +61,17 @@ pub struct StopOut {
     pub output: Vec<String>,
 }
 
-pub fn out(command: &'static str, j: &Judged, store: &Store, ran: &[String], named: bool) -> Out {
-    let pass = j.stops.is_empty();
+pub fn out(command: &'static str, j: &Judged, store: &Store, ran: &[String]) -> Out {
+    let passed = |r: &Row| r.check.standing == Standing::Passed;
+    let pass = j.stops.is_empty() && (!j.named || j.rows.iter().all(passed));
     Out {
         v: 1,
         command,
         mode: "solo",
-        banner: match (pass, named) {
-            (false, _) => "ABORT",
-            (true, true) => "PASS",
-            (true, false) => "CLEARED HOT",
+        banner: match pass {
+            false => "ABORT",
+            true if j.named || j.loose => "PASS",
+            true => "CLEARED HOT",
         },
         pass,
         commit: j.commit,
@@ -105,7 +106,7 @@ pub fn stops(j: &Judged, store: &Store) -> Vec<StopOut> {
             Some(row) => failed(row, j, store),
             None => unreachable!("a stop names a row"),
         },
-        Stop::Unproved(ids) => unproved(ids),
+        Stop::Unproved(ids) => unproved(ids, j),
     };
     j.stops.iter().map(one).collect()
 }
@@ -119,9 +120,10 @@ fn secret(s: &Secret) -> StopOut {
             (
                 format!("commit {short}"),
                 format!(
-                    "Take it out of commit {short} itself, since a later commit that removes \
-                     it still sends it: `git commit --fixup {short}`, then `git rebase \
-                     --autosquash {short}^`. Read it from the environment or a secret store, \
+                    "Take it out of commit {short} itself, since a push sends that too: \
+                     `GIT_SEQUENCE_EDITOR='sed -i.bak 1s/pick/edit/' git rebase -i {short}^` \
+                     stops there; take the line out, `git commit -a --amend --no-edit`, then \
+                     `git rebase --continue`. Read it from the environment or a secret store, \
                      and replace the credential if it was real."
                 ),
             )
@@ -188,7 +190,7 @@ fn failed(row: &Row, j: &Judged, store: &Store) -> StopOut {
     }
 }
 
-fn unproved(ids: &[String]) -> StopOut {
+fn unproved(ids: &[String], j: &Judged) -> StopOut {
     let named: Vec<String> = ids.iter().map(|id| format!("`{}`", plain(id))).collect();
     StopOut {
         kind: "unproved",
@@ -196,7 +198,14 @@ fn unproved(ids: &[String]) -> StopOut {
         why: "A push leaves once this machine has seen the checks its change can break pass, \
               so CI has nothing left to find."
             .to_owned(),
-        how: "Run `jtac check`: it runs these and no others.".to_owned(),
+        how: match j.here {
+            true => "Run `jtac check`: it runs these and no others.".to_owned(),
+            false => format!(
+                "Check out {}, in this work tree or another, and run `jtac check` there: it \
+                 runs these and no others.",
+                &j.commit.hex()[..12]
+            ),
+        },
         output: Vec::new(),
     }
 }
@@ -235,10 +244,11 @@ pub fn render(o: &Out, json: bool) -> Result<String, Refusal> {
     }
     let mut s = String::new();
     let head = &o.commit.hex()[..12];
-    let _ = match (o.pass, o.banner) {
-        (true, "PASS") => writeln!(s, "PASS: `jtac check` with no name says what a push needs"),
-        (true, _) => writeln!(s, "CLEARED HOT: nothing stops a push of {head}"),
-        (false, _) => writeln!(s, "ABORT: {} to clear before a push", o.stops.len()),
+    let _ = match (o.banner, o.stops.len()) {
+        ("PASS", _) => writeln!(s, "PASS, and not yet cleared to push"),
+        ("CLEARED HOT", _) => writeln!(s, "CLEARED HOT: nothing stops a push of {head}"),
+        (_, 0) => writeln!(s, "ABORT: not every check named has passed"),
+        (_, n) => writeln!(s, "ABORT: {n} to clear before a push"),
     };
     let base = o.base.as_deref().map_or("", |b| &b[..12]);
     let _ = writeln!(s, "  since   {} {base}", o.from);
