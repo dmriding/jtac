@@ -10,7 +10,7 @@ use crate::judge::Judged;
 use crate::refuse::Refusal;
 
 /// Keep the resolved policy (its name is the policy hash, what `replay` reads it by), every
-/// capture and node, and only then each fresh result in the cache, so an interrupted run never
+/// capture and node, and only then each fresh pass in the cache, so an interrupted run never
 /// leaves a cache entry whose evidence is missing.
 pub fn evidence(
     store: &Store,
@@ -27,6 +27,16 @@ pub fn evidence(
     }
     for (key, node) in &j.keys {
         jtac_checks::store(cache, key, node).map_err(Refusal::store)?;
+    }
+    Ok(())
+}
+
+/// End every kept pass a run of `j`'s disproved. A check that failed and also changed the tree
+/// keeps nothing else, so this comes first
+/// (`a_fresh_check_that_fails_and_dirties_the_tree_ends_the_pass_too`).
+pub fn disproved(j: &Judged, cache: &mut dyn Cache) -> Result<(), Refusal> {
+    for (key, node) in &j.keys {
+        jtac_checks::disprove(cache, key, node).map_err(Refusal::store)?;
     }
     Ok(())
 }

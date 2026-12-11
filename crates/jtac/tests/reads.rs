@@ -252,6 +252,34 @@ fn a_fresh_check_that_fails_ends_the_pass_it_would_have_taken() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_fresh_check_that_fails_and_dirties_the_tree_ends_the_pass_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::init(&[]);
+    let script = "#!/bin/sh\n[ \"$1\" = --version ] && echo 1 && exit\n\
+                  git rev-parse -q --verify outside || { echo x > stray; exit 1; }\n";
+    let tool = repo.write(".git/python3", script.as_bytes());
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let policy = format!(
+        "version = 3\n[checks.web]\nrun = [\"{}\"]\nreads = [\"web/**\"]\n",
+        tool.display()
+    );
+    repo.write(".jtac/policy.toml", policy.as_bytes());
+    repo.write("web/a.txt", b"one\n");
+    repo.commit("base");
+    keyed(&repo);
+    repo.git(&["branch", "outside"]);
+    cleared(&repo, CHECK);
+    assert!(cleared(&repo, CHECK).is_empty());
+    repo.git(&["branch", "-D", "outside"]);
+    for args in [&["check", "--fresh"], &["check"][..]] {
+        let out = repo.command(env!("CARGO_BIN_EXE_jtac"), args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        repo.remove("stray");
+    }
+}
+
 /// Its passes are no tree's, so a preview neither takes one nor leaves one.
 #[test]
 fn a_preview_takes_no_pass_and_leaves_none() {

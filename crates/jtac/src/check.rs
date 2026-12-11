@@ -115,6 +115,7 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let Some(cache) = cache else {
         unreachable!("a signer and a cache come together")
     };
+    write::disproved(&j, cache)?;
     if repo::head(&repo).map_err(|e| Refusal::no_head(&e))? != head {
         return Err(Refusal::moved(None));
     }

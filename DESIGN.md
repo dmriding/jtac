@@ -519,7 +519,7 @@ unchecked = ["**/*.md"]
 - A pattern no file of the tree matches makes its check read every file, and `check` names it: a misspelled pattern would otherwise keep a pass the files it meant no longer earn.
 - A reused pass is a node on the tree under test whose `cached_from` names the run; the run's own node says which tree that was.
 - **CI takes no list's word.** `jtac ci` and the merge job reuse a pass on the same tree alone, and under a policy with a list the local gate keeps none as the tree's, so no list's hole reaches them, through a shared clone either. The second hole is no list's: a pass CI itself kept on a tree skips the check that writes, on a runner that keeps its work tree. A list is the policy author's claim (principle 4), so one that names too little costs a failed CI run and never a merge nothing checked.
-- Such a pass stands seven days. A list says nothing of the clock, the network or the machine, so a check that reads one of them, as an advisory database does, is asked again.
+- A pass kept by a list stands seven days. A list says nothing of the clock, the network or the machine, so a check that reads one of them, as an advisory database does, is asked again.
 - `env` sets variables for a check and its version probe, after the allowlist. Values are in the policy hash, so a changed one reruns the check, and in the tree, so none is a secret. A name starting `JTAC_` is refused, and a value is at most 1024 bytes of printable ASCII.
 - A version 1 or 2 file with one of these keys is refused, as an empty one is in any version, and one without keeps its hash. A gate older than 0.2.49 refuses a version 3 file.
 

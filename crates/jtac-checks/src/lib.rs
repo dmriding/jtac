@@ -13,7 +13,7 @@ mod run;
 mod spec;
 mod version;
 
-pub use cache::{Cache, CacheError, CacheKey, Entry, MemoryCache, lookup, store};
+pub use cache::{Cache, CacheError, CacheKey, Entry, MemoryCache, disprove, lookup, store};
 pub use cached::{Checked, run_cached};
 pub use diff::git;
 pub use env::{allowed, scrub};

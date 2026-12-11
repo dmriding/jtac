@@ -110,21 +110,25 @@ impl Cache for MemoryCache {
     }
 }
 
-/// Keep `node` under `key` when it is the fresh pass `key` names; a run that did not pass ends
-/// the pass kept there. Returns whether it was kept.
+/// Keep `node` under `key` when it is the fresh pass `key` names. Returns whether it was kept.
 pub fn store(cache: &mut dyn Cache, key: &CacheKey, node: &Node) -> Result<bool, CacheError> {
-    let name = key.name()?;
-    let kept = key.names(node);
-    if kept {
-        let entry = Entry {
-            key: key.clone(),
-            node: node.clone(),
-        };
-        cache.put(name, entry)?;
-    } else if matches!(&node.body, Body::Check(b) if b.outcome != Outcome::Pass) {
-        cache.remove(&name)?;
+    if !key.names(node) {
+        return Ok(false);
     }
-    Ok(kept)
+    let entry = Entry {
+        key: key.clone(),
+        node: node.clone(),
+    };
+    cache.put(key.name()?, entry)?;
+    Ok(true)
+}
+
+/// End the pass kept under `key` when `node`, a run under it, did not pass.
+pub fn disprove(cache: &mut dyn Cache, key: &CacheKey, node: &Node) -> Result<(), CacheError> {
+    match &node.body {
+        Body::Check(b) if b.outcome != Outcome::Pass => cache.remove(&key.name()?),
+        _ => Ok(()),
+    }
 }
 
 /// The cached node for `key`, re-issued on `tree` at `now` as a hit. An entry that is not the
@@ -248,7 +252,7 @@ mod tests {
         for (outcome, stands) in rows {
             let mut cache = MemoryCache::default();
             store(&mut cache, &key(&pass), &pass).unwrap();
-            store(&mut cache, &key(&pass), &check(outcome, "1.98.0")).unwrap();
+            disprove(&mut cache, &key(&pass), &check(outcome, "1.98.0")).unwrap();
             let hit = lookup(&cache, &key(&pass), pass.tree, pass.ts).unwrap();
             assert_eq!(hit.is_some(), stands, "{outcome:?}");
         }
