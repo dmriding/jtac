@@ -61,7 +61,6 @@ pub fn changes_in(
     paths: &[String],
 ) -> Result<Vec<Change>, GitError> {
     let mut args = vec![
-        "--literal-pathspecs",
         "diff",
         "--raw",
         "-M",
@@ -73,7 +72,10 @@ pub fn changes_in(
         tip,
         "--",
     ];
-    args.extend(paths.iter().map(String::as_str));
+    if !paths.is_empty() {
+        args.insert(0, "--literal-pathspecs");
+        args.extend(paths.iter().map(String::as_str));
+    }
     let raw = git(repo, &args)?;
     let mut fields = raw
         .split(|&b| b == 0)
