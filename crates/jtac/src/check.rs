@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use jtac_checks::Cache;
 use jtac_checks::git::quoted;
+use jtac_checks::{Cache, MemoryCache};
 use jtac_core::{Body, FromHead, GateRef, Root, Scope, Sha256Digest, Ts};
 use jtac_policy::Checks;
 use jtac_sign::Identity;
@@ -90,7 +90,12 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         checks: Checks::Run,
         observed: Vec::new(),
     };
-    let reuse = cache.as_deref().map_or(Reuse::None, Reuse::Files);
+    let nothing = MemoryCache::default();
+    let reuse = match cache.as_deref() {
+        None => Reuse::None,
+        Some(_) if a.fresh => Reuse::Files(&nothing),
+        Some(kept) => Reuse::Files(kept),
+    };
     let j = judge::judge(&repo, &loaded, head, base, now, reuse, &offered)?;
     notes.extend(j.notes.iter().cloned());
     if let Some(why) = dirty {

@@ -50,6 +50,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 const BOTH: &str = "a check has `run` or `ci`, never both";
 const NEITHER: &str = "a check needs `run`, or `ci` under policy version 2";
+const EMPTY: &str = "an empty `reads` or `env` says nothing: take it out";
 const RUNS: &str =
     "`timeout_secs`, `reads` and `env` belong to `run`: jtac does not run a `ci` check";
 
@@ -66,8 +67,8 @@ struct CheckFile {
     reads: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ci: Option<Pin>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    env: Option<BTreeMap<String, String>>,
 }
 
 fn yes() -> bool {
@@ -78,13 +79,18 @@ impl TryFrom<CheckFile> for Check {
     type Error = &'static str;
 
     fn try_from(file: CheckFile) -> Result<Self, Self::Error> {
-        let runs = file.timeout_secs.is_some() || file.reads.is_some() || !file.env.is_empty();
+        let runs = file.timeout_secs.is_some() || file.reads.is_some() || file.env.is_some();
+        if file.reads.as_ref().is_some_and(Vec::is_empty)
+            || file.env.as_ref().is_some_and(BTreeMap::is_empty)
+        {
+            return Err(EMPTY);
+        }
         let source = match (file.run, file.ci) {
             (Some(argv), None) => Source::Run {
                 argv,
                 timeout_secs: file.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS),
                 reads: file.reads,
-                env: file.env,
+                env: file.env.unwrap_or_default(),
             },
             (None, Some(pin)) if !runs => Source::Ci(pin),
             (None, Some(_)) => return Err(RUNS),
@@ -113,7 +119,7 @@ impl From<Check> for CheckFile {
                 timeout_secs: Some(timeout_secs),
                 reads,
                 ci: None,
-                env,
+                env: (!env.is_empty()).then_some(env),
             },
             Source::Ci(pin) => Self {
                 run: None,
@@ -121,7 +127,7 @@ impl From<Check> for CheckFile {
                 timeout_secs: None,
                 reads: None,
                 ci: Some(pin),
-                env: BTreeMap::new(),
+                env: None,
             },
         }
     }
@@ -185,6 +191,9 @@ mod tests {
             (format!("{ci}\ntimeout_secs = 5"), RUNS),
             (format!("{ci}\nreads = [\"a\"]"), RUNS),
             (format!("{ci}\nenv = {{ A = \"b\" }}"), RUNS),
+            (format!("{ci}\nenv = {{}}"), EMPTY),
+            ("run = [\"x\"]\nenv = {}".to_owned(), EMPTY),
+            ("run = [\"x\"]\nreads = []".to_owned(), EMPTY),
             (format!("{ci}\nwhen = \"x\""), "unknown field `when`"),
             (
                 "ci = { workflow = \"ci.yml\", jobs = \"x\" }".to_owned(),

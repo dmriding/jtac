@@ -19,9 +19,17 @@ pub enum Files {
 /// of its list match nothing there. With one that does, the check reads every file: a
 /// misspelled pattern would keep a pass the files it meant no longer earn
 /// (`a_pattern_that_matches_nothing_makes_the_check_read_every_file`).
+///
+/// Under a policy with any list no pass is the tree's, which is the one CI takes: a check may
+/// read what another left outside the tree, and a list can have skipped that other
+/// (`ci_takes_no_pass_from_the_files_a_check_reads`).
 pub fn files(reads: &Reads, id: &str, tree: GitOid, listing: &[u8]) -> (Files, Vec<usize>) {
-    let Some(list) = reads.list(id) else {
+    if !reads.any() {
         return (Files::Tree(tree), Vec::new());
+    }
+    let every = || Files::Read(Sha256Digest::of(listing));
+    let Some(list) = reads.list(id) else {
+        return (every(), Vec::new());
     };
     let mut live = vec![false; list.len()];
     let mut read = Vec::new();
@@ -36,11 +44,12 @@ pub fn files(reads: &Reads, id: &str, tree: GitOid, listing: &[u8]) -> (Files, V
         }
     }
     let dead: Vec<usize> = (0..live.len()).filter(|i| !live[*i]).collect();
-    if dead.is_empty() {
-        (Files::Read(Sha256Digest::of(&read)), dead)
+    let read = if dead.is_empty() {
+        Files::Read(Sha256Digest::of(&read))
     } else {
-        (Files::Tree(tree), dead)
-    }
+        every()
+    };
+    (read, dead)
 }
 
 #[cfg(test)]
@@ -130,15 +139,28 @@ mod tests {
 
     #[test]
     fn a_pattern_that_matches_nothing_makes_the_check_read_every_file() {
+        let all = files(&reads(), "all", tree(), &listing(BASE)).0;
         let got = files(&reads(), "gone", tree(), &listing(BASE));
-        assert_eq!(got, (Files::Tree(tree()), vec![1]));
+        assert_eq!(got, (all, vec![1]));
         let got = files(&reads(), "web", tree(), b"");
-        assert_eq!(got, (Files::Tree(tree()), vec![0, 1]));
+        assert_eq!(got.1, [0, 1]);
     }
 
     #[test]
     fn a_check_with_no_list_reads_every_file() {
-        let got = files(&reads(), "all", tree(), &listing(BASE));
+        let all = |rows: &[(&str, &str)]| files(&reads(), "all", tree(), &listing(rows));
+        let (base, dead) = all(BASE);
+        assert!(matches!(base, Files::Read(_)) && dead.is_empty());
+        let mut docs = BASE.to_vec();
+        docs[0] = ("100644 blob bb", "a.md");
+        assert_ne!(all(&docs).0, base);
+    }
+
+    #[test]
+    fn under_a_policy_with_no_list_a_pass_is_the_trees() {
+        let policy = jtac_policy::parse("version = 3\n[checks.all]\nrun = [\"x\"]\n").unwrap();
+        let reads = policy.matchers().unwrap().reads;
+        let got = files(&reads, "all", tree(), b"");
         assert_eq!(got, (Files::Tree(tree()), vec![]));
     }
 

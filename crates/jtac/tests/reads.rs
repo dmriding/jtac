@@ -148,6 +148,7 @@ fn ci_takes_no_pass_from_the_files_a_check_reads() {
     repo.git(&["switch", "-qc", "feature"]);
     repo.write("README.md", b"two\n");
     repo.commit("docs");
+    assert_eq!(cleared(&repo, CHECK), ["all"]);
     let (_, v) = json(&repo, &["ci", "--base", "main", "--json"]);
     assert_eq!(fresh(&v["verdict"]), ["all", "api", "web"], "{v}");
     repo.git(&["switch", "-q", "main"]);
@@ -160,6 +161,75 @@ fn ci_takes_no_pass_from_the_files_a_check_reads() {
         &["check", "--from", "feature", "--base", &old, "--json"],
     );
     assert_eq!(fresh(&v["verdict"]), ["all", "api", "web"], "{v}");
+}
+
+/// A check that reads what no list can name, here a file of `.git`, fails in CI under a root
+/// that took its earlier pass; the way out CI prints is the one that works.
+#[test]
+fn ci_names_a_fresh_check_for_a_root_that_took_a_pass_it_does_not_reach() {
+    let repo = Repo::init(&[]);
+    let tool = known_tool(&repo);
+    let policy = format!(
+        "version = 3\n[checks.web]\nrun = [\"{tool}\", \"verify\", \"outside\"]\n\
+         reads = [\"web/**\"]\nrequired = false\n[files]\nunchecked = [\"**/*.md\"]\n"
+    );
+    repo.write(".jtac/policy.toml", policy.as_bytes());
+    repo.write(".gitignore", b"*.profraw\n");
+    repo.write("web/a.txt", b"one\n");
+    repo.commit("base");
+    keyed(&repo);
+    repo.git(&["branch", "outside"]);
+    repo.git(&["switch", "-qc", "feature"]);
+    repo.write("web/a.txt", b"two\n");
+    repo.commit("web");
+    assert_eq!(cleared(&repo, CHECK), ["web"], "`outside` is a range");
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    repo.git(&["branch", "-D", "outside"]);
+    assert!(cleared(&repo, CHECK).is_empty());
+    let (code, v) = json(&repo, &["ci", "--base", "main", "--json"]);
+    assert_eq!(
+        (code, &v["head_root"]["compared"]),
+        (1, &"disagreed".into())
+    );
+    let part = &v["reasons"][0];
+    assert!(
+        part["why"]
+            .as_str()
+            .unwrap()
+            .contains("took an earlier pass"),
+        "{v}"
+    );
+    assert!(
+        part["how"]
+            .as_str()
+            .unwrap()
+            .contains("`jtac check --fresh`"),
+        "{v}"
+    );
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&[
+        "update-ref",
+        "-d",
+        &format!("refs/jtac/roots/{}/{head}", &head[..2]),
+    ]);
+    let (_, v) = json(&repo, &["check", "--fresh", "--json"]);
+    assert_eq!(fresh(&v), ["web"]);
+    let (code, v) = json(&repo, &["ci", "--base", "main", "--json"]);
+    assert_eq!(
+        (code, &v["head_root"]["compared"]),
+        (0, &"agreed".into()),
+        "{v}"
+    );
+}
+
+#[test]
+fn a_fresh_check_takes_no_pass_and_leaves_its_own() {
+    let repo = monorepo("\"web/**\"");
+    cleared(&repo, CHECK);
+    let every = ["all", "api", "web"];
+    assert_eq!(cleared(&repo, &["check", "--fresh", "--json"]), every);
+    assert!(cleared(&repo, CHECK).is_empty());
 }
 
 /// Its passes are no tree's, so a preview neither takes one nor leaves one.

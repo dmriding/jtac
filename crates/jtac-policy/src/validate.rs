@@ -49,9 +49,6 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
         newer(p.version, reads.is_some(), || format!("checks.{id}.reads"))?;
         newer(p.version, !env.is_empty(), || format!("checks.{id}.env"))?;
         let id = id.clone();
-        if reads.as_ref().is_some_and(Vec::is_empty) {
-            return Err(PolicyError::NoReads { id });
-        }
         for (name, value) in env {
             if let Some(why) = not_a_variable(name, value) {
                 return Err(PolicyError::Env {

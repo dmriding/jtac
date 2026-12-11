@@ -202,7 +202,12 @@ mod tests {
             (&format!("version = 2\n{reads}"), "newer"),
             (&format!("version = 2\n{env}"), "newer"),
             (&format!("version = 2\n{files}"), "newer"),
-            (&format!("version = 3\n{CHECK}reads = []"), "no_reads"),
+            (&format!("version = 3\n{CHECK}reads = []"), "parse"),
+            (&format!("version = 1\n{CHECK}reads = []"), "parse"),
+            (&format!("version = 1\n{CHECK}env = {{}}"), "parse"),
+            ("version = 1\n[files]", "parse"),
+            ("version = 1\n[files]\nunchecked = []", "parse"),
+            ("version = 3\n[files]\nunchecked = []", "parse"),
             (&format!("version = 3\n{CHECK}reads = \"src/**\""), "parse"),
             (
                 &format!("version = 3\n{CHECK}reads = [\"/src/**\"]"),

@@ -89,12 +89,6 @@ pub enum PolicyError {
         /// The version in the file.
         found: u32,
     },
-    /// A check whose `reads` list is empty.
-    #[error("checks.{id}.reads names no file")]
-    NoReads {
-        /// The check.
-        id: String,
-    },
     /// A check's variable that is not spelled as one or is jtac's own.
     #[error("{key} is refused: {detail}")]
     Env {
@@ -214,10 +208,6 @@ impl PolicyError {
                  3's. A gate older than 0.2.49 refuses a version 3 file, so every clone's gate \
                  and the pinned action move before the file does."
             }
-            Self::NoReads { .. } => {
-                "A check reruns when a file it reads changes. One that reads none would keep a \
-                 pass no change could take away."
-            }
             Self::Env { .. } => {
                 "A check's variables are part of the policy, so each is spelled so that a diff \
                  shows every byte. A secret is never one: the policy is a file in the tree."
@@ -284,10 +274,6 @@ impl PolicyError {
                 "set version = 3 in {file} once every gate that reads it is 0.2.49 or newer, \
                  or take {key} out"
             ),
-            Self::NoReads { id } => format!(
-                "list the files it reads under [checks.{id}] in {file}, as reads = \
-                 [\"src/**\"], or take reads out: the check then reads every file"
-            ),
             Self::Env { key, .. } => format!("fix or take out {key} in {file}"),
             Self::CiPin { key, .. } => format!(
                 "fix {key} in {file}: the definition file's path from the repository root \
@@ -319,7 +305,6 @@ pub(crate) mod tests {
             PolicyError::Glob { .. } => "glob",
             PolicyError::CiVersion { .. } => "ci_version",
             PolicyError::Newer { .. } => "newer",
-            PolicyError::NoReads { .. } => "no_reads",
             PolicyError::Env { .. } => "env",
             PolicyError::CiPin { .. } => "ci_pin",
             PolicyError::CiUnprotected { .. } => "ci_unprotected",
@@ -360,7 +345,6 @@ pub(crate) mod tests {
                 key: text("checks.test.reads"),
                 found: 2,
             },
-            PolicyError::NoReads { id: text("test") },
             PolicyError::Env {
                 key: text("checks.test.env.JTAC_CHECK"),
                 detail: text("jtac sets the JTAC_ names itself"),
@@ -381,7 +365,7 @@ pub(crate) mod tests {
     fn every_error_variant_renders_three_parts() {
         let samples = samples();
         let variants: std::collections::BTreeSet<_> = samples.iter().map(kind).collect();
-        assert_eq!(variants.len(), 16, "a variant has no sample");
+        assert_eq!(variants.len(), 15, "a variant has no sample");
         for error in &samples {
             let [what, why, how] = error.three_parts();
             assert_eq!(what, error.to_string());

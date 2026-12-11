@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use jtac_core::{Pin, Severity};
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::check::Check;
 
@@ -47,10 +48,22 @@ impl Policy {
 
 /// Files by what reads them (DESIGN.md section 10.4).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Files {
     /// Globs of the files no check reads. One a check's own `reads` also names is read by it.
+    #[serde(deserialize_with = "not_empty")]
     pub unchecked: Vec<String>,
+}
+
+/// An older file is refused for using the key; this refuses it for saying nothing with it.
+fn not_empty<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let globs = Vec::deserialize(d)?;
+    if globs.is_empty() {
+        return Err(D::Error::custom(
+            "an empty `unchecked` says nothing: take it out",
+        ));
+    }
+    Ok(globs)
 }
 
 impl Files {

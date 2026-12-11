@@ -71,7 +71,11 @@ pub(crate) mod tests {
         ] {
             assert_ne!(hash(&format!("{check}{key}")), base, "{key}");
         }
-        assert_eq!(hash(&format!("{check}[files]\nunchecked = []")), base);
+        let bytes = jtac_core::canonical_bytes(&parse(check).unwrap()).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        for key in ["reads", "env", "files"] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{key} in {text}");
+        }
     }
 
     #[test]

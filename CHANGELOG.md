@@ -19,8 +19,9 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
 - (0.2.49) Policy version 3 (`DESIGN.md` section 10.4): `reads` names the files a check
   reads, and `jtac check` reruns it only when one of them changed, on any branch or
   worktree of the clone; `files.unchecked` names the files that are no check's; `env`
-  sets a check's variables. CI still runs every check. Version 1 and 2 files read as
-  they did; a gate older than 0.2.49 refuses a version 3 file, so move every gate first.
+  sets a check's variables. CI still runs every check, and `jtac check --fresh` does too.
+  Version 1 and 2 files read as they did; a gate older than 0.2.49 refuses a version 3
+  file, so move every gate first.
 
 ### Changed
 
