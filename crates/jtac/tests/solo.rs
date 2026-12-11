@@ -7,7 +7,7 @@ use serde_json::Value;
 const POLICY: &str = "version = 3\n\
     [checks.web]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n\
     [checks.api]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"api/a.txt\"]\nreads = [\"api/**\"]\n\
-    [files]\nunchecked = [\"**/*.md\"]\n";
+    [files]\nunchecked = [\"**/*.md\", \"src/**\"]\n";
 
 struct Ran {
     code: i32,
@@ -755,4 +755,154 @@ fn a_file_git_cannot_read_is_named() {
     assert!(r.stderr.contains(".git/info/exclude"), "{}", r.stderr);
     repo.write(".git/info/exclude", b"shut.txt\n");
     assert_eq!(jtac(&repo, &["check"]).code, 0);
+}
+
+const SILENCED: &[u8] = b"#[allow(dead_code)]\nfn a() {}\n";
+
+#[test]
+fn a_judgement_call_stops_the_push_until_someone_says_why_and_is_asked_about_once() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("silence it");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unsaid"]), "{v}");
+    assert_eq!(v["noted"][0]["reason"], Value::Null, "{v}");
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("one thing here needs a reason:\n  | JT-SUP-001"),
+        "{said}"
+    );
+    assert!(said.contains("jtac because \"<reason>\""), "{said}");
+
+    let r = jtac(&repo, &["because", "  "]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("the reason is blank"), "{}", r.stderr);
+    let r = jtac(&repo, &["because", "the caller is in the next change"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("kept on feature: the caller"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(json(&repo, &["check"]).1["banner"], "CLEARED HOT");
+    let said = gone(&repo, "feature");
+    let noted = "src/a.rs:1: ";
+    assert!(said.contains("jtac: noted: JT-SUP-001"), "{said}");
+    assert!(
+        said.contains(noted) && said.contains("; because: the caller is"),
+        "{said}"
+    );
+    let r = jtac(&repo, &["because", "again"]);
+    assert!(
+        r.stdout.contains("nothing on feature needs a reason"),
+        "{}",
+        r.stdout
+    );
+
+    repo.write("src/a.rs", &[b"\n\n", SILENCED].concat());
+    repo.commit("the same one, further down");
+    gone(&repo, "feature");
+    repo.write("src/b.rs", SILENCED);
+    repo.commit("another file");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("one thing here needs a reason"), "{said}");
+    assert!(
+        said.contains("| JT-SUP-001 ") && said.contains("src/b.rs"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_reason_holds_under_the_branchs_name_and_no_other() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    let tip = repo.commit("silence it");
+    jtac(&repo, &["because", "said on feature"]);
+    repo.git(&["switch", "-qc", "other"]);
+    let said = stopped(&repo, "other");
+    assert!(said.contains("needs a reason"), "{said}");
+    gone(&repo, "other:feature");
+    gone(&repo, "feature:third");
+    repo.git(&["switch", "-q", "main"]);
+    let said = stopped(&repo, "other");
+    let want = format!("Check out {}, then say why", &tip[..12]);
+    assert!(said.contains(&want), "{said}");
+    repo.git(&["switch", "-q", "--detach", "other"]);
+    let r = jtac(&repo, &["because", "said on the commit"]);
+    assert!(r.stdout.contains(&format!("kept on {tip}")), "{}", r.stdout);
+    gone(&repo, "HEAD:refs/heads/fourth");
+    gone(&repo, "other");
+}
+
+#[test]
+fn a_reason_clears_no_secret_and_no_failed_check() {
+    let (_origin, repo) = cloned();
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("both");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(kinds(&v), ["secret", "failed"], "{v}");
+    let r = jtac(&repo, &["because", "both are fine"]);
+    assert!(r.stdout.contains("none kept"), "{}", r.stdout);
+    assert_eq!(kinds(&json(&repo, &["status"]).1), ["secret", "failed"]);
+    let kept = std::fs::read_to_string(repo.path().join(".git/jtac/ledger.jsonl")).unwrap();
+    assert!(!kept.contains(&key), "{kept}");
+}
+
+#[test]
+fn the_ledger_counts_what_happened_and_stops_no_push() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("break it");
+    assert_eq!(json(&repo, &["check"]).0, 1);
+    stopped(&repo, "feature");
+    stopped(&repo, ":main");
+    repo.write("web/a.txt", b"good, again\n");
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("mend it");
+    jtac(&repo, &["because", "a reason"]);
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    gone(&repo, "feature");
+    let file = repo.path().join(".git/jtac/ledger.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("{\"v\":2,\"kind\":\"later\"}\n");
+    std::fs::write(&file, &text).unwrap();
+
+    let (code, v) = json(&repo, &["ledger"]);
+    let counts = ["cleared", "stopped", "runs", "failed", "unread"];
+    let got = counts.map(|key| v[key].as_u64().unwrap());
+    assert_eq!((code, got), (0, [1, 2, 2, 1, 1]), "{v}");
+    assert_eq!(v["stops"], serde_json::json!({"failed": 1, "fence": 1}));
+    assert_eq!(v["entries"].as_array().unwrap().len(), 6, "{v}");
+    let r = jtac(&repo, &["ledger"]);
+    assert!(
+        r.stdout.contains("pushes  1 cleared, 2 stopped"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("on feature: a reason"), "{}", r.stdout);
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    repo.git(&["push", "-q", "--no-verify", "origin", "HEAD:main"]);
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    let said = gone(&repo, "feature");
+    assert!(said.contains("jtac: note: "), "{said}");
+    assert!(said.contains("ledger.jsonl"), "{said}");
+    assert_eq!(jtac(&repo, &["ledger"]).code, 2);
+}
+
+#[test]
+fn a_reason_and_the_ledger_are_refused_where_the_clone_has_no_gate_of_its_own() {
+    let repo = Repo::init(&[]);
+    repo.write("README.md", b"one\n");
+    repo.commit("base");
+    for args in [&["because", "x"][..], &["ledger"]] {
+        let r = jtac(&repo, args);
+        assert_eq!((r.code, r.stdout.as_str()), (2, ""), "{args:?}");
+        let want = format!("`jtac {}` is for a clone with a gate of its own", args[0]);
+        assert!(r.stderr.contains(&want), "{}", r.stderr);
+    }
 }

@@ -34,6 +34,38 @@ pub fn policy(path: &Path, err: &PolicyError) -> Refusal {
     Refusal::new(what, why, format!("{how}, then run the command again."))
 }
 
+/// The ledger cannot be read, or a line cannot be added to it.
+pub fn ledger(path: &Path, err: &std::io::Error) -> Refusal {
+    Refusal::new(
+        format!("{}: {err}.", at(path)),
+        "The ledger is where a reason is kept and what `jtac ledger` counts.",
+        format!(
+            "Make {} a file you can read and write, then run the command again.",
+            at(path)
+        ),
+    )
+}
+
+/// `jtac because` with nothing said.
+pub fn no_reason() -> Refusal {
+    Refusal::new(
+        "the reason is blank.",
+        "It is what a reader of the change is told, so it has to say something.",
+        "Run `jtac because \"<reason>\"` with one sentence that says why the change does this.",
+    )
+}
+
+/// A command of the clone's own gate where it has none.
+pub fn not_own(command: &str) -> Refusal {
+    Refusal::new(
+        format!("`jtac {command}` is for a clone with a gate of its own, and this is not one."),
+        "It keeps its record beside the clone's policy. Where a commit holds the policy, a \
+         reason is a signed waiver and the record is the signed roots.",
+        "Run `jtac waive --rule <rule> --path <path> --expires <days> --reason \"<reason>\"` \
+         for a reason, or `jtac audit <range>` for the record.",
+    )
+}
+
 /// git cannot name everything on disk.
 pub fn unnamed(err: &jtac_store::StoreError) -> Refusal {
     Refusal::new(
@@ -148,6 +180,9 @@ mod tests {
             unnamed(&jtac_store::StoreError::Output {
                 what: "nothing".into(),
             }),
+            ledger(path, &std::io::ErrorKind::PermissionDenied.into()),
+            no_reason(),
+            not_own("because"),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),
             no_default(&Unnamed::Remote(None)),

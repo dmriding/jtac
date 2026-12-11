@@ -52,12 +52,14 @@ pub enum Stop {
     Failed(String),
     /// The checks that have not run.
     Unproved(Vec<String>),
+    /// How many judgement calls nobody has said why of.
+    Unsaid(usize),
 }
 
-/// What stops a push that carries `secrets` secrets, worst first; nothing is a push that goes.
-/// A check this machine cannot run stops nothing and is never called passed: the caller says
+/// What stops a push that carries `secrets` secrets and `unsaid` judgement calls with no
+/// reason, worst first; nothing is a push that goes. A check this machine cannot run stops nothing and is never called passed: the caller says
 /// so.
-pub fn stops(secrets: usize, checks: &[Check]) -> Vec<Stop> {
+pub fn stops(secrets: usize, checks: &[Check], unsaid: usize) -> Vec<Stop> {
     let at = |standing: Standing| {
         checks
             .iter()
@@ -69,6 +71,9 @@ pub fn stops(secrets: usize, checks: &[Check]) -> Vec<Stop> {
     let unproved: Vec<String> = at(Standing::Unproved).collect();
     if !unproved.is_empty() {
         out.push(Stop::Unproved(unproved));
+    }
+    if unsaid > 0 {
+        out.push(Stop::Unsaid(unsaid));
     }
     out
 }
@@ -96,8 +101,8 @@ mod tests {
             (Standing::Elsewhere, vec![]),
         ];
         for (standing, want) in rows {
-            assert_eq!(stops(0, &[check("web", true, standing)]), want);
-            assert_eq!(stops(0, &[check("web", false, standing)]), vec![]);
+            assert_eq!(stops(0, &[check("web", true, standing)], 0), want);
+            assert_eq!(stops(0, &[check("web", false, standing)], 0), vec![]);
         }
         let all = [
             check("a", true, Standing::Unproved),
@@ -105,12 +110,13 @@ mod tests {
             check("c", true, Standing::Unproved),
         ];
         assert_eq!(
-            stops(2, &all),
+            stops(2, &all, 3),
             vec![
                 Stop::Secret(0),
                 Stop::Secret(1),
                 Stop::Failed("b".into()),
                 Stop::Unproved(vec!["a".into(), "c".into()]),
+                Stop::Unsaid(3),
             ]
         );
     }

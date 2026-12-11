@@ -6,6 +6,7 @@ use jtac_checks::{Files, Proof, ProofKey, Spec, files, run, specs};
 use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
 
+use super::ledger::{Run, What};
 use super::{Ask, Row, Solo, git, now, out, refuse};
 use crate::Printed;
 use crate::cli::CheckArgs;
@@ -36,12 +37,12 @@ impl Solo<'_> {
         let mut notes = Vec::new();
         for row in &rows {
             if let (Some(spec), true) = (&row.spec, due(row, a)) {
-                notes.extend(self.prove(spec)?);
-                ran.push(spec.id.clone());
+                ran.push(self.prove(spec, &mut notes)?);
             }
         }
         let disk = self.on_disk()?;
         let mut j = self.judge(head, disk, &self.ask(&a.checks)?)?;
+        let commit = head.commit.hex();
         j.notes.extend(notes);
         let loose = self.loose(head, &disk)?;
         j.loose = !loose.is_empty();
@@ -52,7 +53,12 @@ impl Solo<'_> {
                 some(&loose)
             ));
         }
-        let shown = out::out("check", &j, self.store, &ran);
+        let mut shown = out::out("check", &j, self.store, &ran);
+        if !ran.is_empty() {
+            let pass = shown.pass;
+            let kept = self.record(What::Check { commit, pass, ran });
+            shown.notes.extend(kept.err().map(|e| e.what));
+        }
         Ok(Printed::verdict(out::render(&shown, a.json)?, shown.pass))
     }
 
@@ -65,17 +71,16 @@ impl Solo<'_> {
 
     /// What a plain `git push` from here would ask.
     fn ask(&self, only: &[String]) -> Result<Ask, Refusal> {
-        let branch = ["symbolic-ref", "--quiet", "--short", "HEAD"];
-        let branch = repo::probe(self.repo, &branch, 1).map_err(git)?;
+        let branch = self.branch()?;
         let remote = repo::push_remote(self.repo, branch.as_deref()).map_err(git)?;
         Ok(Ask {
             only: only.to_vec(),
             remote: Some(remote),
-            old: None,
+            ..Ask::default()
         })
     }
 
-    fn on_disk(&self) -> Result<GitOid, Refusal> {
+    pub(super) fn on_disk(&self) -> Result<GitOid, Refusal> {
         self.store.on_disk().map_err(|e| refuse::unnamed(&e))
     }
 
@@ -89,38 +94,39 @@ impl Solo<'_> {
     /// Run `spec` and keep what it came to. A pass whose files changed under it is no one
     /// tree's and is not kept; a failure is, for the files it started on, or the pass it
     /// disproved would stand. A program that is not here changes nothing already known.
-    /// Returns the note a person needs.
-    fn prove(&self, spec: &Spec) -> Result<Option<String>, Refusal> {
+    fn prove(&self, spec: &Spec, notes: &mut Vec<String>) -> Result<Run, Refusal> {
         let before = self.on_disk()?;
         let key = ProofKey::of(spec, self.read(&spec.id, before)?.0);
         let mut ran = run(spec, &self.ctx);
         let ts = now()?;
         if ran.absent {
-            if (self.store.proof(&key)).is_some_and(|p| p.stands(&key, "", ts)) {
-                return Ok(None);
-            }
             ran.body.outcome = Outcome::Skipped;
+        }
+        let said = Run {
+            id: spec.id.clone(),
+            outcome: ran.body.outcome,
+            ms: ran.body.duration_ms,
+        };
+        if ran.absent && (self.store.proof(&key)).is_some_and(|p| p.stands(&key, "", ts)) {
+            return Ok(said);
         }
         let after = self.on_disk()?;
         let (read, every) = self.read(&spec.id, after)?;
         let moved = read != key.files;
-        let note = match moved {
-            false => None,
-            true => {
-                let reads = &self.loaded.matchers.reads;
-                let mut paths = self.changed(&before, &after)?;
-                paths.retain(|path| every || reads.reads(&spec.id, path));
-                Some(format!(
-                    "{} changed while check `{}` ran and it reads it, so that run proves \
-                     nothing: run `jtac check` again. A file the check itself writes goes in \
-                     `.gitignore`, or in `.git/info/exclude` to keep that to this clone",
-                    some(&paths),
-                    spec.id
-                ))
-            }
-        };
+        if moved {
+            let reads = &self.loaded.matchers.reads;
+            let mut paths = self.changed(&before, &after)?;
+            paths.retain(|path| every || reads.reads(&spec.id, path));
+            notes.push(format!(
+                "{} changed while check `{}` ran and it reads it, so that run proves nothing: \
+                 run `jtac check` again. A file the check itself writes goes in `.gitignore`, \
+                 or in `.git/info/exclude` to keep that to this clone",
+                some(&paths),
+                spec.id
+            ));
+        }
         if moved && ran.body.outcome == Outcome::Pass {
-            return Ok(note);
+            return Ok(said);
         }
         for bytes in [&ran.stdout, &ran.stderr] {
             self.store.put_blob(bytes).map_err(Refusal::store)?;
@@ -131,7 +137,7 @@ impl Solo<'_> {
             ts,
         };
         self.store.put_proof(&proof).map_err(Refusal::store)?;
-        Ok(note)
+        Ok(said)
     }
 
     /// The files a check reads that are on disk and not in HEAD, whether or not the change

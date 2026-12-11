@@ -2,6 +2,7 @@
 //! policy.toml`, where no commit holds one. It reads no key, signs nothing and writes no ref,
 //! so nothing of it can leave this machine.
 
+mod ledger;
 mod out;
 mod push;
 mod refuse;
@@ -18,7 +19,9 @@ use jtac_core::{GitOid, Outcome, Ts};
 use jtac_gate::solo::{Check, Standing, Stop, stops};
 use jtac_policy::POLICY_PATH;
 use jtac_store::Store;
+use serde::Serialize;
 
+use crate::Printed;
 use crate::policy::Loaded;
 use crate::refuse::Refusal;
 use crate::repo::{self, Entry, Head, RepoError};
@@ -58,14 +61,22 @@ struct Row {
     same: bool,
 }
 
+/// A finding someone answers for.
+#[derive(Clone, Debug, Serialize)]
+pub struct Noted {
+    #[serde(flatten)]
+    finding: Finding,
+    /// Why, once someone has said.
+    reason: Option<String>,
+}
+
 /// One change, judged.
 struct Judged {
     commit: GitOid,
     span: Span,
     rows: Vec<Row>,
     secrets: Vec<Secret>,
-    /// What the rules found that a person may want to say why of.
-    noted: Vec<Finding>,
+    noted: Vec<Noted>,
     notes: Vec<String>,
     stops: Vec<Stop>,
     /// Checks were named, and nothing else was asked.
@@ -77,6 +88,7 @@ struct Judged {
 }
 
 /// What is asked of a change.
+#[derive(Default)]
 struct Ask {
     /// The checks named; none is every one.
     only: Vec<String>,
@@ -84,10 +96,27 @@ struct Ask {
     remote: Option<String>,
     /// What the ref there holds now, when this clone has it.
     old: Option<GitOid>,
+    /// What the change goes by there: a reason given under it holds.
+    names: Vec<String>,
 }
 
 fn git(e: impl Into<RepoError>) -> Refusal {
     Refusal::repository(&e.into())
+}
+
+/// What `run` says under this clone's own gate; a refusal of `command` where it has none.
+pub fn own(
+    cwd: &Path,
+    command: &str,
+    run: impl FnOnce(&Solo, &Head) -> Result<Printed, Refusal>,
+) -> Result<Printed, Refusal> {
+    let repo = repo::root(cwd).map_err(git)?;
+    let head = repo::head(&repo).map_err(|e| Refusal::no_head(&e))?;
+    let store = Store::open(&repo).map_err(Refusal::store)?;
+    match Solo::open(&repo, &store, &[&head])? {
+        Some(solo) => run(&solo, &head),
+        None => Err(refuse::not_own(command)),
+    }
 }
 
 fn now() -> Result<Ts, Refusal> {
@@ -264,7 +293,7 @@ impl<'a> Solo<'a> {
         let rows = self.rows(span.tree, tree, &ask.only, &mut notes)?;
         let secrets =
             secrets::leaving(self.repo, tip, &tree, &left_out(&span, ask)).map_err(git)?;
-        let head = repo::head(self.repo).map_err(git)?;
+        let here = repo::head(self.repo).map_err(git)?.commit == tip.commit;
         let integrity = &self.loaded.policy.integrity;
         let changed = changes(self.repo, &span.tree.hex(), &tree.hex()).map_err(git)?;
         let found = report(integrity, &self.loaded.matchers, &changed, Adoption::None).findings;
@@ -273,19 +302,39 @@ impl<'a> Solo<'a> {
                 && f.preexisting != Some(true)
                 && f.rule != Rule::Sec001
         };
+        let mut names = ask.names.clone();
+        if here {
+            names.push(self.name(tip)?);
+        }
+        let noted = self.answered(found.into_iter().filter(asks).collect(), &names)?;
+        let unsaid = match ask.only.is_empty() {
+            true => noted.iter().filter(|n| n.reason.is_none()).count(),
+            false => 0,
+        };
         let checks: Vec<Check> = rows.iter().map(|r| r.check.clone()).collect();
         Ok(Judged {
             commit: tip.commit,
-            stops: stops(secrets.len(), &checks),
+            stops: stops(secrets.len(), &checks, unsaid),
             span,
             rows,
             secrets,
-            noted: found.into_iter().filter(asks).collect(),
+            noted,
             notes,
             named: !ask.only.is_empty(),
-            here: head.commit == tip.commit,
+            here,
             loose: false,
         })
+    }
+
+    /// The branch checked out, `None` where HEAD is a commit.
+    fn branch(&self) -> Result<Option<String>, Refusal> {
+        let args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+        repo::probe(self.repo, &args, 1).map_err(git)
+    }
+
+    /// What a reason for `head`, the commit checked out, is kept under.
+    fn name(&self, head: &Head) -> Result<String, Refusal> {
+        Ok(self.branch()?.unwrap_or_else(|| head.commit.hex()))
     }
 
     /// `tree`'s files, where a check's list makes them matter.

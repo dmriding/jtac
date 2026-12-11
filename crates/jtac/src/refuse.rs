@@ -66,7 +66,8 @@ impl Refusal {
             format!("`{command}` is not a command in this release."),
             format!(
                 "jtac {} ships `init`, `check`, `ci`, `status`, `why`, `verify`, `replay`, `audit`, \
-                 `show`, `waive`, `release`, `bench`, `backtest`, and `hook`; exiting zero on \
+                 `show`, `waive`, `release`, `bench`, `backtest`, `because`, `ledger`, and \
+                 `hook`; exiting zero on \
                  anything else would let a hook treat \"not built\" as \"passed\".",
                 env!("CARGO_PKG_VERSION")
             ),

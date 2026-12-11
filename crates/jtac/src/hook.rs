@@ -45,6 +45,7 @@ pub fn pre_push(
 #[derive(Debug, PartialEq, Eq)]
 struct Line<'a> {
     raw: &'a str,
+    name: &'a str,
     local: &'a str,
     remote_ref: &'a str,
     old: &'a str,
@@ -57,8 +58,9 @@ fn lines(stdin: &str) -> Result<Vec<Line<'_>>, Refusal> {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| match l.rsplitn(4, ' ').collect::<Vec<_>>()[..] {
-            [old, remote_ref, local, _] => Ok(Line {
+            [old, remote_ref, local, name] => Ok(Line {
                 raw: l,
+                name,
                 local,
                 remote_ref,
                 old,
@@ -235,7 +237,7 @@ impl Ctx<'_> {
         let was = old.and_then(|o| peel(o).ok());
         let heads: Vec<&Head> = tip.iter().chain(&was).collect();
         match Solo::open(&self.repo, &self.store, &heads)? {
-            Some(solo) => solo.push(tip.as_ref(), &r).map(Some),
+            Some(solo) => solo.push(tip.as_ref(), &r, line.name).map(Some),
             None => Ok(None),
         }
     }
@@ -519,12 +521,14 @@ mod tests {
             vec![
                 Line {
                     raw: &push,
+                    name: "refs/heads/main",
                     local: &a,
                     remote_ref: "refs/heads/main",
                     old: &z
                 },
                 Line {
                     raw: &delete,
+                    name: "(delete)",
                     local: &z,
                     remote_ref: "refs/heads/x",
                     old: &a
@@ -535,8 +539,13 @@ mod tests {
         let spaced = format!("main@{{0 days ago}} {a} refs/heads/topic {z}");
         let got = lines(&spaced).unwrap();
         assert_eq!(
-            (got[0].local, got[0].remote_ref, got[0].old),
-            (a.as_str(), "refs/heads/topic", z.as_str())
+            (got[0].name, got[0].local, got[0].remote_ref, got[0].old),
+            (
+                "main@{0 days ago}",
+                a.as_str(),
+                "refs/heads/topic",
+                z.as_str()
+            )
         );
         for bad in [
             "refs/heads/main",

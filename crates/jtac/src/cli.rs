@@ -20,7 +20,7 @@ pub struct Cli {
 }
 
 /// Every command the parser accepts; `init`, `check`, `ci`, `status`, `why`, `verify`,
-/// `replay`, `audit`, `show`, `waive`, and `hook` run in this release.
+/// `replay`, `audit`, `show`, `waive`, `because`, `ledger` and `hook` run in this release.
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Set this repository up: signing key, local store, policy, the pre-push hook, the
@@ -57,6 +57,12 @@ pub enum Command {
     /// What the diff-integrity rules would have said over merged history: one unit per
     /// first-parent commit, a summary of counts; writes nothing to the repository
     Backtest(BacktestArgs),
+    /// Under a clone's own policy (DESIGN.md section 11.11): say why the change does what a
+    /// push stopped on; the reason is kept in this clone's ledger
+    Because(BecauseArgs),
+    /// Under a clone's own policy: the pushes judged, the checks run and the reasons given
+    /// lately
+    Ledger(LedgerArgs),
     /// A git hook entry point; git runs it, `jtac init` installs it
     #[command(subcommand)]
     Hook(Hook),
@@ -158,6 +164,28 @@ pub struct CheckArgs {
     /// REMOTE through the hook's guard; a push that fails warns
     #[arg(long, value_name = "REMOTE", conflicts_with = "preview")]
     pub push: Option<String>,
+    /// Print the structure the text is rendered from, as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `jtac because` flags.
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct BecauseArgs {
+    /// The reason, in one sentence: it is kept for every finding that has none yet
+    #[arg(value_name = "REASON")]
+    pub reason: String,
+    /// Print the structure the text is rendered from, as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `jtac ledger` flags.
+#[derive(Args, Debug, PartialEq, Eq)]
+pub struct LedgerArgs {
+    /// How far back to go
+    #[arg(long, value_name = "N", default_value_t = 7)]
+    pub days: u32,
     /// Print the structure the text is rendered from, as JSON
     #[arg(long)]
     pub json: bool,
@@ -625,6 +653,27 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["jtac", "backtest"]).is_err());
         assert!(Cli::try_parse_from(["jtac", "backtest", "HEAD", "--rows"]).is_err());
+    }
+
+    #[test]
+    fn because_needs_a_reason_and_the_ledger_goes_back_a_week() {
+        let cli = Cli::try_parse_from(["jtac", "because", "gone with the feature"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Because(BecauseArgs {
+                reason: "gone with the feature".into(),
+                json: false,
+            }))
+        );
+        assert!(Cli::try_parse_from(["jtac", "because"]).is_err());
+        let cli = Cli::try_parse_from(["jtac", "ledger"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Ledger(LedgerArgs {
+                days: 7,
+                json: false,
+            }))
+        );
     }
 
     #[test]

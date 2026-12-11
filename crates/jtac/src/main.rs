@@ -171,6 +171,14 @@ fn run(args: &[String], cwd: &Path, stdin: &Result<String, String>) -> Run {
         Some(Command::Waive(a)) => Run::verdict(waive::waive(&a, cwd), a.json),
         Some(Command::Release(a)) => Run::verdict(release::release(&a, cwd), a.json),
         Some(Command::Bench(a)) => Run::verdict(bench::bench(a.json), a.json),
+        Some(Command::Because(a)) => Run::verdict(
+            solo::own(cwd, "because", |s, head| s.because(head, &a.reason, a.json)),
+            a.json,
+        ),
+        Some(Command::Ledger(a)) => Run::verdict(
+            solo::own(cwd, "ledger", |s, _| s.ledger(a.days, a.json)),
+            a.json,
+        ),
         Some(Command::Backtest(a)) => Run::verdict(backtest::backtest(&a, cwd), a.json),
     }
 }
@@ -218,9 +226,11 @@ mod tests {
 
     #[test]
     fn help_goes_to_stdout_with_exit_zero_and_names_every_command() {
-        let rows: [(&[&str], &str); 13] = [
+        let rows: [(&[&str], &str); 15] = [
             (&["--help"], "check"),
             (&["--help"], "backtest"),
+            (&["--help"], "because"),
+            (&["ledger", "--help"], "--days"),
             (&["backtest", "--help"], "--rows"),
             (&["release", "--help"], "--require-ci"),
             (&["ci", "--help"], "--require-local-root"),

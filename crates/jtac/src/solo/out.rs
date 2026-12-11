@@ -3,13 +3,14 @@
 
 use std::fmt::Write;
 
-use jtac_checks::diff::{Finding, Rule};
+use jtac_checks::diff::Rule;
 use jtac_core::{GitOid, Sha256Digest};
 use jtac_gate::solo::{Standing, Stop};
 use jtac_store::Store;
 use serde::Serialize;
 
-use super::{Judged, Row, Secret};
+use super::ledger::Run;
+use super::{Judged, Noted, Row, Secret};
 use crate::output::plain;
 use crate::reason::{finding_line, shown};
 use crate::refuse::Refusal;
@@ -32,8 +33,8 @@ pub struct Out {
     from: String,
     checks: Vec<CheckOut>,
     stops: Vec<StopOut>,
-    noted: Vec<Finding>,
-    notes: Vec<String>,
+    noted: Vec<Noted>,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -53,15 +54,15 @@ struct CheckOut {
 /// One thing that stops the push, in three parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct StopOut {
-    kind: &'static str,
+    pub kind: &'static str,
     pub what: String,
     pub why: String,
     pub how: String,
-    /// The end of what a failed check printed.
+    /// The end of what a failed check printed; the findings with no reason.
     pub output: Vec<String>,
 }
 
-pub fn out(command: &'static str, j: &Judged, store: &Store, ran: &[String]) -> Out {
+pub fn out(command: &'static str, j: &Judged, store: &Store, ran: &[Run]) -> Out {
     let passed = |r: &Row| r.check.standing == Standing::Passed;
     let pass = j.stops.is_empty() && (!j.named || j.rows.iter().all(passed));
     Out {
@@ -84,14 +85,14 @@ pub fn out(command: &'static str, j: &Judged, store: &Store, ran: &[String]) -> 
     }
 }
 
-fn check(r: &Row, ran: &[String]) -> CheckOut {
+fn check(r: &Row, ran: &[Run]) -> CheckOut {
     let body = r.proof.as_ref().map(|p| &p.body);
     CheckOut {
         id: r.check.id.clone(),
         required: r.check.required,
         standing: r.check.standing.word(),
         said: word(r),
-        ran: ran.contains(&r.check.id),
+        ran: ran.iter().any(|one| one.id == r.check.id),
         exit: body.map(|b| b.exit),
         duration_ms: body.map(|b| b.duration_ms),
         argv: r.spec.as_ref().map(|s| s.argv.clone()).unwrap_or_default(),
@@ -107,6 +108,7 @@ pub fn stops(j: &Judged, store: &Store) -> Vec<StopOut> {
             None => unreachable!("a stop names a row"),
         },
         Stop::Unproved(ids) => unproved(ids, j),
+        Stop::Unsaid(n) => unsaid(*n, j),
     };
     j.stops.iter().map(one).collect()
 }
@@ -210,6 +212,37 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
     }
 }
 
+fn unsaid(n: usize, j: &Judged) -> StopOut {
+    let open = j.noted.iter().filter(|n| n.reason.is_none());
+    let say = "`jtac because \"<reason>\"`, in words a reviewer would accept, and it goes. If the \
+               change should not do this, undo it; do not reword the code to hide it.";
+    StopOut {
+        kind: "unsaid",
+        what: match n {
+            1 => "one thing here needs a reason:".to_owned(),
+            n => format!("{n} things here need a reason:"),
+        },
+        why: "Each can be right, and whoever reads this change will ask. The reason is kept in \
+              this clone's ledger with the change, and whoever gives it answers for it."
+            .to_owned(),
+        how: match j.here {
+            true => format!("Say why: {say}"),
+            false => format!("Check out {}, then say why: {say}", &j.commit.hex()[..12]),
+        },
+        output: open.map(noted).collect(),
+    }
+}
+
+/// A finding on one line, with the reason given for it.
+pub fn noted(n: &Noted) -> String {
+    let f = &n.finding;
+    let line = finding_line(f.rule.id(), f.severity, &f.path, f.line, &f.message);
+    match &n.reason {
+        Some(reason) => plain(&format!("{line}; because: {reason}")),
+        None => plain(&line),
+    }
+}
+
 /// Where one check stands, for a person.
 fn word(r: &Row) -> String {
     let exit = r.proof.as_ref().map_or(0, |p| p.body.exit);
@@ -268,12 +301,8 @@ pub fn render(o: &Out, json: bool) -> Result<String, Refusal> {
         };
         let _ = writeln!(s, "     {} {}{time}", plain(&c.id), c.said);
     }
-    if !o.noted.is_empty() {
-        let _ = writeln!(s, "  noted");
-    }
-    for f in &o.noted {
-        let line = finding_line(f.rule.id(), f.severity, &f.path, f.line, &f.message);
-        let _ = writeln!(s, "     {}", plain(&line));
+    for n in o.noted.iter().filter(|n| n.reason.is_some()) {
+        let _ = writeln!(s, "  noted   {}", noted(n));
     }
     for note in &o.notes {
         let _ = writeln!(s, "  note    {note}");
