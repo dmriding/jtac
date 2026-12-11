@@ -1,7 +1,7 @@
 //! The store against real repositories: the M7 done-when (a root written on one clone is
 //! fetched and read on another), then every way a stored thing can be wrong.
 
-use jtac_checks::{Cache, CacheKey, lookup, store};
+use jtac_checks::{Cache, CacheKey, Entry, Files, lookup, store};
 use jtac_core::{
     Body, Capture, CheckBody, Counts, Covers, From, FromHead, GateRef, GitOid, Node, Outcome,
     PolicyRef, PolicySource, Release, Root, RootVersion, Sha256Digest, Signer, State, Ts, V1,
@@ -547,10 +547,15 @@ fn the_file_cache_round_trips_and_a_bad_file_is_a_miss() {
     let s = Store::open(repo.path()).unwrap();
     let mut cache = s.cache();
     let original = node("1.98.0");
-    assert!(store(&mut cache, &original).unwrap());
-    let key = CacheKey::of(&original).unwrap();
+    let key = CacheKey {
+        files: Files::Read(Sha256Digest::of(b"its files")),
+        policy: original.policy,
+        id: "cargo-test".into(),
+        tool_version: "1.98.0".into(),
+    };
+    assert!(store(&mut cache, &key, &original).unwrap());
     let now: Ts = "2026-10-11T18:30:00Z".parse().unwrap();
-    let hit = lookup(&cache, &key, now).unwrap().unwrap();
+    let hit = lookup(&cache, &key, original.tree, now).unwrap().unwrap();
     let Body::Check(body) = &hit.body else {
         unreachable!()
     };
@@ -560,10 +565,14 @@ fn the_file_cache_round_trips_and_a_bad_file_is_a_miss() {
     assert!(path.is_file());
     std::fs::write(&path, b"not a node").unwrap();
     assert_eq!(cache.get(&name), None);
-    assert_eq!(lookup(&cache, &key, now).unwrap(), None);
+    assert_eq!(lookup(&cache, &key, original.tree, now).unwrap(), None);
     std::fs::remove_dir_all(s.dir().join("cache")).unwrap();
     std::fs::write(s.dir().join("cache"), b"a file where the dir goes").unwrap();
-    assert!(cache.put(name, original).is_err());
+    let entry = Entry {
+        key,
+        node: original,
+    };
+    assert!(cache.put(name, entry).is_err());
 }
 
 /// A ref nobody wrote through jtac is noise: listing it as skipped keeps every reader

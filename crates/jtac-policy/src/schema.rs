@@ -1,4 +1,4 @@
-//! The policy file's shape, versions 1 and 2 (DESIGN.md sections 10.2 and 15.2). Every section is
+//! The policy file's shape, versions 1 to 3 (DESIGN.md sections 10.2, 10.4 and 15.2). Every section is
 //! optional and defaulted; the serialized form is the resolved policy that gets hashed (decision 25).
 
 use std::collections::BTreeMap;
@@ -12,11 +12,15 @@ use crate::check::Check;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    /// Schema version: 1, or 2 where a check may be read from CI.
+    /// Schema version: 1, 2 where a check may be read from CI, or 3 where one may name the
+    /// files it reads.
     pub version: u32,
-    /// Checks by id. Every required check runs every time.
+    /// Checks by id.
     #[serde(default)]
     pub checks: BTreeMap<String, Check>,
+    /// What the files that are no check's are. Left out of the hash when empty.
+    #[serde(default, skip_serializing_if = "Files::is_empty")]
+    pub files: Files,
     /// Diff-integrity settings (DESIGN.md section 10.3).
     #[serde(default)]
     pub integrity: Integrity,
@@ -38,6 +42,20 @@ impl Policy {
     /// Every check read from CI, with its pin, in policy order.
     pub fn ci_checks(&self) -> impl Iterator<Item = (&str, &Pin)> {
         (self.checks.iter()).filter_map(|(id, check)| Some((id.as_str(), check.pin()?)))
+    }
+}
+
+/// Files by what reads them (DESIGN.md section 10.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Files {
+    /// Globs of the files no check reads. One a check's own `reads` also names is read by it.
+    pub unchecked: Vec<String>,
+}
+
+impl Files {
+    fn is_empty(&self) -> bool {
+        self.unchecked.is_empty()
     }
 }
 

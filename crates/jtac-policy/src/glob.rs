@@ -9,6 +9,7 @@ use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 
 use crate::echo::shown;
 use crate::error::PolicyError;
+use crate::reads::Reads;
 use crate::schema::{Policy, with_jtac_dir};
 
 /// A compiled list of globs. Matches when any one does; an empty list matches nothing.
@@ -38,6 +39,21 @@ impl Matcher {
     pub fn is_match(&self, path: &str) -> bool {
         self.0.is_match(path)
     }
+
+    /// The index of each pattern that matches `path`, in the order they were written.
+    pub fn matching(&self, path: &str) -> Vec<usize> {
+        self.0.matches(path)
+    }
+
+    /// How many patterns there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 fn glob_error(key: String, pattern: &str, detail: impl ToString) -> PolicyError {
@@ -64,7 +80,7 @@ const BRANCH: &str = "git refuses this as a branch name: see git check-ref-forma
 /// Why `pattern` can never match a repository-relative path or a branch name, if it cannot
 /// (DESIGN.md 10.2). Alternation and classes are refused so neither can smuggle in what the
 /// raw-string checks refuse, as `[/]src/**` would a leading `/`.
-fn unmatchable(pattern: &str) -> Option<&'static str> {
+pub(crate) fn unmatchable(pattern: &str) -> Option<&'static str> {
     let odd = |c: char| !(' '..='~').contains(&c);
     let edge = |c: Option<char>| c.is_some_and(char::is_whitespace);
     if pattern.is_empty() {
@@ -114,7 +130,7 @@ fn unmatchable_branch(pattern: &str) -> Option<&'static str> {
 }
 
 /// `Matcher::new` for a policy list, refusing first what `refuse` says could never match.
-fn policy_matcher(
+pub(crate) fn policy_matcher(
     key: &str,
     patterns: &[String],
     refuse: fn(&str) -> Option<&'static str>,
@@ -140,6 +156,8 @@ pub struct Matchers {
     pub scope_branches: Matcher,
     /// `fences.protected_branches`.
     pub protected_branches: Matcher,
+    /// Which files each check reads.
+    pub reads: Reads,
 }
 
 impl Policy {
@@ -173,6 +191,7 @@ impl Policy {
                 &self.fences.protected_branches,
                 unmatchable_branch,
             )?,
+            reads: Reads::of(self)?,
         })
     }
 }
@@ -369,6 +388,7 @@ mod tests {
     fn matchers_protect_jtac_even_on_a_literal_policy() {
         let policy = Policy {
             version: 1,
+            files: crate::schema::Files::default(),
             checks: BTreeMap::new(),
             integrity: Integrity::default(),
             protected: Protected { paths: vec![] },

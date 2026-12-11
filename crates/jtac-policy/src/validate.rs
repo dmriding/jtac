@@ -1,4 +1,4 @@
-//! Rules the types cannot express (DESIGN.md sections 9.1, 10.2 and 15.2). The order is fixed, so
+//! Rules the types cannot express (DESIGN.md sections 9.1, 10.2, 10.4 and 15.2). The order is fixed, so
 //! a policy with several faults always reports the same one first.
 
 use jtac_core::Pin;
@@ -24,7 +24,7 @@ fn is_name(s: &str) -> bool {
 
 /// Refuse what parses but cannot be enforced as written.
 pub fn validate(p: &Policy) -> Result<(), PolicyError> {
-    if !matches!(p.version, 1 | 2) {
+    if !matches!(p.version, 1..=3) {
         return Err(PolicyError::Version { found: p.version });
     }
     if !p.protected.paths.iter().any(|path| path == JTAC_DIR_GLOB) {
@@ -37,10 +37,29 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
         if id == INTEGRITY_CHECK_ID {
             return Err(PolicyError::ReservedId { id: id.clone() });
         }
-        let Source::Run { argv, timeout_secs } = &check.source else {
+        let Source::Run {
+            argv,
+            timeout_secs,
+            reads,
+            env,
+        } = &check.source
+        else {
             continue;
         };
+        newer(p.version, reads.is_some(), || format!("checks.{id}.reads"))?;
+        newer(p.version, !env.is_empty(), || format!("checks.{id}.env"))?;
         let id = id.clone();
+        if reads.as_ref().is_some_and(Vec::is_empty) {
+            return Err(PolicyError::NoReads { id });
+        }
+        for (name, value) in env {
+            if let Some(why) = not_a_variable(name, value) {
+                return Err(PolicyError::Env {
+                    key: format!("checks.{id}.env.{}", shown(name)),
+                    detail: why.to_owned(),
+                });
+            }
+        }
         if argv.first().is_none_or(String::is_empty) {
             return Err(PolicyError::EmptyArgv { id });
         }
@@ -49,6 +68,9 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
         }
         safe_integer(format!("checks.{id}.timeout_secs"), Some(*timeout_secs))?;
     }
+    newer(p.version, !p.files.unchecked.is_empty(), || {
+        "files.unchecked".to_owned()
+    })?;
     let i = &p.integrity;
     safe_integer(
         "integrity.max_new_suppressions",
@@ -62,6 +84,39 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
     }
     let protected = p.matchers()?.protected;
     (p.ci_checks()).try_for_each(|(id, pin)| pinned(p.version, id, pin, &protected))
+}
+
+/// A key only version 3 reads, in an older file.
+fn newer(version: u32, used: bool, key: impl FnOnce() -> String) -> Result<(), PolicyError> {
+    if used && version < 3 {
+        return Err(PolicyError::Newer {
+            key: key(),
+            found: version,
+        });
+    }
+    Ok(())
+}
+
+/// Longest variable value, in bytes.
+const MAX_VALUE_BYTES: usize = 1024;
+
+/// Why a check's `env` entry is refused: a diff shows every byte of it, and `JTAC_` is jtac's,
+/// since a check that set `JTAC_CHECK` would undo the nesting fence.
+fn not_a_variable(name: &str, value: &str) -> Option<&'static str> {
+    let letter = |c: char| c == '_' || c.is_ascii_alphanumeric();
+    if name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || !name.chars().all(letter)
+        || name.starts_with(|c: char| c.is_ascii_digit())
+    {
+        Some("a name is 1 to 64 letters, digits and _, not starting with a digit")
+    } else if name.to_ascii_uppercase().starts_with("JTAC_") {
+        Some("jtac sets the JTAC_ names itself")
+    } else if value.len() > MAX_VALUE_BYTES || value.chars().any(|c| !(' '..='~').contains(&c)) {
+        Some("a value is at most 1024 bytes of printable ASCII")
+    } else {
+        None
+    }
 }
 
 /// Longest job name, in bytes.
@@ -172,6 +227,29 @@ mod tests {
                 key: (*key).to_owned(),
             });
             assert_eq!(validate(&policy), want);
+        }
+    }
+
+    #[test]
+    fn variable_table() {
+        let long = "x".repeat(MAX_VALUE_BYTES + 1);
+        let table: &[(&str, &str, bool)] = &[
+            ("", "x", false),
+            ("1A", "x", false),
+            ("A-B", "x", false),
+            ("A=B", "x", false),
+            ("\u{c9}", "x", false),
+            ("JTAC_CHECK", "0", false),
+            ("jtac_hook", "1", false),
+            ("A", "x\ny", false),
+            ("A", "\u{200b}", false),
+            ("A", &long, false),
+            (&"A".repeat(MAX_NAME_BYTES + 1), "x", false),
+            ("NODE_OPTIONS", "--max-old-space-size=6144", true),
+            ("_a1", "", true),
+        ];
+        for (name, value, ok) in table {
+            assert_eq!(not_a_variable(name, value).is_none(), *ok, "{name}={value}");
         }
     }
 

@@ -81,6 +81,28 @@ pub enum PolicyError {
         /// The check.
         id: String,
     },
+    /// A version 3 key in an older file.
+    #[error("{key} is policy version 3's, and the file says version {found}")]
+    Newer {
+        /// Dotted key, as `checks.test.reads`.
+        key: String,
+        /// The version in the file.
+        found: u32,
+    },
+    /// A check whose `reads` list is empty.
+    #[error("checks.{id}.reads names no file")]
+    NoReads {
+        /// The check.
+        id: String,
+    },
+    /// A check's variable that is not spelled as one or is jtac's own.
+    #[error("{key} is refused: {detail}")]
+    Env {
+        /// Dotted key, as `checks.test.env.NODE_OPTIONS`.
+        key: String,
+        /// Why it is refused.
+        detail: String,
+    },
     /// A `ci` check's definition file or job that is not spelled in full.
     #[error("{key} `{value}` is refused: {detail}")]
     CiPin {
@@ -112,7 +134,7 @@ fn parse_at(position: &Option<(u32, u32)>, detail: &str, file: &str) -> String {
 }
 
 fn version_in(found: &u32, file: &str) -> String {
-    format!("{file} has version {found}; this build reads policy versions 1 and 2")
+    format!("{file} has version {found}; this build reads policy versions 1 to 3")
 }
 
 impl PolicyError {
@@ -186,6 +208,20 @@ impl PolicyError {
                  older than 0.2.21 refuses a version 2 file, so every clone's gate and the \
                  pinned action move before the file does."
             }
+            Self::Newer { .. } => {
+                "An older file keeps its own rules and its hash, so no root written under one \
+                 changes meaning; a check that names its files or its environment is version \
+                 3's. A gate older than 0.2.49 refuses a version 3 file, so every clone's gate \
+                 and the pinned action move before the file does."
+            }
+            Self::NoReads { .. } => {
+                "A check reruns when a file it reads changes. One that reads none would keep a \
+                 pass no change could take away."
+            }
+            Self::Env { .. } => {
+                "A check's variables are part of the policy, so each is spelled so that a diff \
+                 shows every byte. A secret is never one: the policy is a file in the tree."
+            }
             Self::CiPin { .. } => {
                 "A check read from CI is pinned to one definition file and one job by name. \
                  Both are written in full and in printable ASCII, so a diff shows every byte of \
@@ -244,6 +280,15 @@ impl PolicyError {
                 "set version = 2 in {file} once every gate that reads it is 0.2.21 or newer, \
                  or give [checks.{id}] a run"
             ),
+            Self::Newer { key, .. } => format!(
+                "set version = 3 in {file} once every gate that reads it is 0.2.49 or newer, \
+                 or take {key} out"
+            ),
+            Self::NoReads { id } => format!(
+                "list the files it reads under [checks.{id}] in {file}, as reads = \
+                 [\"src/**\"], or take reads out: the check then reads every file"
+            ),
+            Self::Env { key, .. } => format!("fix or take out {key} in {file}"),
             Self::CiPin { key, .. } => format!(
                 "fix {key} in {file}: the definition file's path from the repository root \
                  with / between directories, and the job's name as the forge reports it"
@@ -273,6 +318,9 @@ pub(crate) mod tests {
             PolicyError::TierName { .. } => "tier_name",
             PolicyError::Glob { .. } => "glob",
             PolicyError::CiVersion { .. } => "ci_version",
+            PolicyError::Newer { .. } => "newer",
+            PolicyError::NoReads { .. } => "no_reads",
+            PolicyError::Env { .. } => "env",
             PolicyError::CiPin { .. } => "ci_pin",
             PolicyError::CiUnprotected { .. } => "ci_unprotected",
         }
@@ -290,7 +338,7 @@ pub(crate) mod tests {
                 detail: text("recursion limit"),
             },
             PolicyError::Version { found: 0 },
-            PolicyError::Version { found: 3 },
+            PolicyError::Version { found: 4 },
             PolicyError::JtacUnprotected,
             PolicyError::CheckId { id: text("Fmt") },
             PolicyError::ReservedId {
@@ -308,6 +356,15 @@ pub(crate) mod tests {
                 detail: text("unclosed character class"),
             },
             PolicyError::CiVersion { id: text("test") },
+            PolicyError::Newer {
+                key: text("checks.test.reads"),
+                found: 2,
+            },
+            PolicyError::NoReads { id: text("test") },
+            PolicyError::Env {
+                key: text("checks.test.env.JTAC_CHECK"),
+                detail: text("jtac sets the JTAC_ names itself"),
+            },
             PolicyError::CiPin {
                 key: text("checks.test.ci.job"),
                 value: text(""),
@@ -324,7 +381,7 @@ pub(crate) mod tests {
     fn every_error_variant_renders_three_parts() {
         let samples = samples();
         let variants: std::collections::BTreeSet<_> = samples.iter().map(kind).collect();
-        assert_eq!(variants.len(), 13, "a variant has no sample");
+        assert_eq!(variants.len(), 16, "a variant has no sample");
         for error in &samples {
             let [what, why, how] = error.three_parts();
             assert_eq!(what, error.to_string());
@@ -380,9 +437,9 @@ pub(crate) mod tests {
         let table: &[(u32, &str, &str)] = &[
             (0, "start at 1", "set version = 1"),
             (
-                3,
+                4,
                 "Do not rewrite the number",
-                "install a jtac that reads policy version 3",
+                "install a jtac that reads policy version 4",
             ),
         ];
         for (found, why_has, how_starts) in table {

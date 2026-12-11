@@ -9,7 +9,7 @@ use std::path::Path;
 
 use jtac_checks::diff::git::changes;
 use jtac_checks::diff::{Adoption, report};
-use jtac_checks::{CAPTURE_CAP, Cache, Checked, Context, run_cached, specs};
+use jtac_checks::{CAPTURE_CAP, Cache, Checked, Context, Files, run_cached, specs};
 use jtac_core::{
     Body, Compared, Counts, Facts, FindingBody, FromHead, GitOid, Node, Root, RootVersion, Run,
     Sha256Digest, Signer, State, compare, counts, gate,
@@ -297,8 +297,17 @@ fn side_of(
             capture_cap: CAPTURE_CAP,
         };
         for spec in specs(&policy.policy) {
-            let checked = run_cached(&spec, &ctx, site.cache, root.tree, facts.policy, root.ts)
-                .map_err(Refusal::store)?;
+            let files = Files::Tree(root.tree);
+            let checked = run_cached(
+                &spec,
+                &ctx,
+                site.cache,
+                root.tree,
+                files,
+                facts.policy,
+                root.ts,
+            )
+            .map_err(Refusal::store)?;
             nodes.push(match checked {
                 Checked::Hit(n) => n,
                 Checked::Ran { node: n, .. } => n,

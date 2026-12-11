@@ -12,6 +12,7 @@ pub mod facts;
 pub mod glob;
 pub mod hash;
 pub mod parse;
+pub mod reads;
 pub mod schema;
 pub mod validate;
 
@@ -23,8 +24,10 @@ pub use facts::{Checks, facts};
 pub use glob::{Matcher, Matchers};
 pub use hash::{policy_hash, to_toml};
 pub use parse::parse;
+pub use reads::Reads;
 pub use schema::{
-    FenceMode, Fences, INTEGRITY_CHECK_ID, Integrity, JTAC_DIR_GLOB, Policy, Protected, Scope, Tier,
+    FenceMode, Fences, Files, INTEGRITY_CHECK_ID, Integrity, JTAC_DIR_GLOB, Policy, Protected,
+    Scope, Tier,
 };
 pub use validate::validate;
 

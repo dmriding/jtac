@@ -25,8 +25,8 @@ pub fn evidence(
     for node in &j.nodes {
         store.put_node(node).map_err(Refusal::store)?;
     }
-    for node in &j.nodes {
-        jtac_checks::store(cache, node).map_err(Refusal::store)?;
+    for (key, node) in &j.keys {
+        jtac_checks::store(cache, key, node).map_err(Refusal::store)?;
     }
     Ok(())
 }

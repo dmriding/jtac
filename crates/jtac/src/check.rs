@@ -13,7 +13,7 @@ use jtac_store::{Store, StoredRoot};
 
 use crate::chain::Chain;
 use crate::cli::CheckArgs;
-use crate::judge::Judged;
+use crate::judge::{Judged, Reuse};
 use crate::refuse::Refusal;
 use crate::survey::state_name;
 use crate::{
@@ -90,7 +90,9 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         checks: Checks::Run,
         observed: Vec::new(),
     };
-    let j = judge::judge(&repo, &loaded, head, base, now, cache.as_deref(), &offered)?;
+    let reuse = cache.as_deref().map_or(Reuse::None, Reuse::Files);
+    let j = judge::judge(&repo, &loaded, head, base, now, reuse, &offered)?;
+    notes.extend(j.notes.iter().cloned());
     if let Some(why) = dirty {
         notes.push(format!(
             "the work tree is not HEAD's tree ({why}): the checks ran on it, the diff-integrity \

@@ -1,0 +1,152 @@
+//! What a check's pass stands for (DESIGN.md section 10.4): every file of a tree, or the files
+//! the check reads. Pure: the tree's listing comes in as bytes.
+
+use jtac_core::{GitOid, Sha256Digest};
+use jtac_policy::Reads;
+use serde::{Deserialize, Serialize};
+
+/// The files a pass holds for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Files {
+    /// Every file of this tree.
+    Tree(GitOid),
+    /// The files the check's `reads` list gives it, each by mode, content and path.
+    Read(Sha256Digest),
+}
+
+/// What check `id` reads of `tree`, whose `git ls-tree -r -z` is `listing`, and which patterns
+/// of its list match nothing there. With one that does, the check reads every file: a
+/// misspelled pattern would keep a pass the files it meant no longer earn
+/// (`a_pattern_that_matches_nothing_makes_the_check_read_every_file`).
+pub fn files(reads: &Reads, id: &str, tree: GitOid, listing: &[u8]) -> (Files, Vec<usize>) {
+    let Some(list) = reads.list(id) else {
+        return (Files::Tree(tree), Vec::new());
+    };
+    let mut live = vec![false; list.len()];
+    let mut read = Vec::new();
+    for entry in listing.split_inclusive(|b| *b == 0) {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        let path = String::from_utf8_lossy(path.strip_suffix(&[0]).unwrap_or(path));
+        for index in list.matching(&path) {
+            live[index] = true;
+        }
+        if reads.reads(id, &path) {
+            read.extend_from_slice(entry);
+        }
+    }
+    let dead: Vec<usize> = (0..live.len()).filter(|i| !live[*i]).collect();
+    if dead.is_empty() {
+        (Files::Read(Sha256Digest::of(&read)), dead)
+    } else {
+        (Files::Tree(tree), dead)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const POLICY: &str = "version = 3\n\
+        [checks.web]\nrun = [\"x\"]\nreads = [\"web/**\", \"lock\"]\n\
+        [checks.api]\nrun = [\"x\"]\nreads = [\"api/**\"]\n\
+        [checks.gone]\nrun = [\"x\"]\nreads = [\"api/**\", \"wbe/**\"]\n\
+        [checks.all]\nrun = [\"x\"]\n\
+        [files]\nunchecked = [\"**/*.md\"]\n";
+
+    fn reads() -> Reads {
+        jtac_policy::parse(POLICY)
+            .unwrap()
+            .matchers()
+            .unwrap()
+            .reads
+    }
+
+    fn tree() -> GitOid {
+        GitOid::EMPTY_TREE_SHA1.parse().unwrap()
+    }
+
+    fn listing(rows: &[(&str, &str)]) -> Vec<u8> {
+        rows.iter()
+            .flat_map(|(meta, path)| format!("{meta}\t{path}\0").into_bytes())
+            .collect()
+    }
+
+    const BASE: &[(&str, &str)] = &[
+        ("100644 blob aa", "a.md"),
+        ("100644 blob aa", "api/a.ts"),
+        ("100644 blob aa", "lock"),
+        ("100644 blob aa", "web/a.ts"),
+        ("100644 blob aa", "web/b.ts"),
+    ];
+
+    fn web(rows: &[(&str, &str)]) -> Files {
+        files(&reads(), "web", tree(), &listing(rows)).0
+    }
+
+    #[test]
+    fn a_pass_holds_until_a_file_the_check_reads_changes() {
+        let base = web(BASE);
+        assert!(matches!(base, Files::Read(_)));
+        let with = |at: usize, row| {
+            let mut rows = BASE.to_vec();
+            rows[at] = row;
+            web(&rows)
+        };
+        let kept = [
+            ("docs", with(0, ("100644 blob bb", "a.md"))),
+            (
+                "another check's file",
+                with(1, ("100644 blob bb", "api/a.ts")),
+            ),
+            (
+                "another check's file renamed",
+                with(1, ("100644 blob aa", "api/z.ts")),
+            ),
+        ];
+        for (name, got) in kept {
+            assert_eq!(got, base, "{name}");
+        }
+        let lost = [
+            ("content", with(3, ("100644 blob bb", "web/a.ts"))),
+            ("mode", with(3, ("100755 blob aa", "web/a.ts"))),
+            ("rename", with(3, ("100644 blob aa", "web/z.ts"))),
+            ("lockfile", with(2, ("100644 blob bb", "lock"))),
+            (
+                "a file no list names",
+                with(0, ("100644 blob aa", "new.ts")),
+            ),
+            (
+                "a symlink put in its place",
+                with(3, ("120000 blob aa", "web/a.ts")),
+            ),
+        ];
+        for (name, got) in lost {
+            assert_ne!(got, base, "{name}");
+        }
+        let deleted: Vec<_> = BASE.iter().filter(|r| r.1 != "web/b.ts").copied().collect();
+        assert_ne!(web(&deleted), base, "deleted");
+    }
+
+    #[test]
+    fn a_pattern_that_matches_nothing_makes_the_check_read_every_file() {
+        let got = files(&reads(), "gone", tree(), &listing(BASE));
+        assert_eq!(got, (Files::Tree(tree()), vec![1]));
+        let got = files(&reads(), "web", tree(), b"");
+        assert_eq!(got, (Files::Tree(tree()), vec![0, 1]));
+    }
+
+    #[test]
+    fn a_check_with_no_list_reads_every_file() {
+        let got = files(&reads(), "all", tree(), &listing(BASE));
+        assert_eq!(got, (Files::Tree(tree()), vec![]));
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf_8_is_read_by_every_check() {
+        let mut odd = listing(BASE);
+        let base = web(BASE);
+        odd.extend_from_slice(b"100644 blob aa\t\xff.ts\0");
+        assert_ne!(files(&reads(), "web", tree(), &odd).0, base);
+    }
+}

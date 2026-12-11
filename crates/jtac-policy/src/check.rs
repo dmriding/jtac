@@ -1,5 +1,8 @@
-//! One check of a policy, versions 1 and 2 (DESIGN.md sections 10.2 and 15.2). `CheckFile` is
-//! the shape on disk and in the hash: a `run` check keeps version 1's keys, so its hash stands.
+//! One check of a policy, versions 1 to 3 (DESIGN.md sections 10.2, 10.4 and 15.2). `CheckFile`
+//! is the shape on disk and in the hash: a `run` check that uses no later version's key keeps
+//! version 1's, so its hash stands.
+
+use std::collections::BTreeMap;
 
 use jtac_core::Pin;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,10 @@ pub enum Source {
         argv: Vec<String>,
         /// Seconds before the check is killed.
         timeout_secs: u64,
+        /// Globs of the files the check reads; `None` reads every file. Policy version 3.
+        reads: Option<Vec<String>>,
+        /// Variables set for the check on top of the allowlist. Policy version 3.
+        env: BTreeMap<String, String>,
     },
     /// The team's CI ran it; the merge job reads the result. Policy version 2.
     Ci(Pin),
@@ -43,7 +50,8 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 
 const BOTH: &str = "a check has `run` or `ci`, never both";
 const NEITHER: &str = "a check needs `run`, or `ci` under policy version 2";
-const TIMEOUT: &str = "`timeout_secs` belongs to `run`: jtac does not run a `ci` check";
+const RUNS: &str =
+    "`timeout_secs`, `reads` and `env` belong to `run`: jtac does not run a `ci` check";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -55,7 +63,11 @@ struct CheckFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timeout_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    reads: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     ci: Option<Pin>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    env: BTreeMap<String, String>,
 }
 
 fn yes() -> bool {
@@ -66,15 +78,18 @@ impl TryFrom<CheckFile> for Check {
     type Error = &'static str;
 
     fn try_from(file: CheckFile) -> Result<Self, Self::Error> {
-        let source = match (file.run, file.ci, file.timeout_secs) {
-            (Some(argv), None, timeout) => Source::Run {
+        let runs = file.timeout_secs.is_some() || file.reads.is_some() || !file.env.is_empty();
+        let source = match (file.run, file.ci) {
+            (Some(argv), None) => Source::Run {
                 argv,
-                timeout_secs: timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
+                timeout_secs: file.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS),
+                reads: file.reads,
+                env: file.env,
             },
-            (None, Some(pin), None) => Source::Ci(pin),
-            (None, Some(_), Some(_)) => return Err(TIMEOUT),
-            (Some(_), Some(_), _) => return Err(BOTH),
-            (None, None, _) => return Err(NEITHER),
+            (None, Some(pin)) if !runs => Source::Ci(pin),
+            (None, Some(_)) => return Err(RUNS),
+            (Some(_), Some(_)) => return Err(BOTH),
+            (None, None) => return Err(NEITHER),
         };
         Ok(Self {
             source,
@@ -85,15 +100,29 @@ impl TryFrom<CheckFile> for Check {
 
 impl From<Check> for CheckFile {
     fn from(check: Check) -> Self {
-        let (run, timeout_secs, ci) = match check.source {
-            Source::Run { argv, timeout_secs } => (Some(argv), Some(timeout_secs), None),
-            Source::Ci(pin) => (None, None, Some(pin)),
-        };
-        Self {
-            run,
-            required: check.required,
-            timeout_secs,
-            ci,
+        let required = check.required;
+        match check.source {
+            Source::Run {
+                argv,
+                timeout_secs,
+                reads,
+                env,
+            } => Self {
+                run: Some(argv),
+                required,
+                timeout_secs: Some(timeout_secs),
+                reads,
+                ci: None,
+                env,
+            },
+            Source::Ci(pin) => Self {
+                run: None,
+                required,
+                timeout_secs: None,
+                reads: None,
+                ci: Some(pin),
+                env: BTreeMap::new(),
+            },
         }
     }
 }
@@ -137,6 +166,15 @@ mod tests {
     }
 
     #[test]
+    fn a_run_check_writes_reads_and_env_only_when_the_file_does() {
+        let check = read("run = [\"x\"]\nreads = [\"a/**\"]\nenv = { A = \"1\" }").unwrap();
+        assert_eq!(
+            String::from_utf8(canonical_bytes(&check).unwrap()).unwrap(),
+            r#"{"env":{"A":"1"},"reads":["a/**"],"required":true,"run":["x"],"timeout_secs":600}"#
+        );
+    }
+
+    #[test]
     fn both_neither_a_ci_timeout_and_an_unknown_key_are_refused() {
         let ci = "ci = { workflow = \"ci.yml\" }";
         let table = [
@@ -144,7 +182,9 @@ mod tests {
             (format!("run = [\"x\"]\n{ci}\ntimeout_secs = 5"), BOTH),
             ("required = true".to_owned(), NEITHER),
             ("timeout_secs = 5".to_owned(), NEITHER),
-            (format!("{ci}\ntimeout_secs = 5"), TIMEOUT),
+            (format!("{ci}\ntimeout_secs = 5"), RUNS),
+            (format!("{ci}\nreads = [\"a\"]"), RUNS),
+            (format!("{ci}\nenv = {{ A = \"b\" }}"), RUNS),
             (format!("{ci}\nwhen = \"x\""), "unknown field `when`"),
             (
                 "ci = { workflow = \"ci.yml\", jobs = \"x\" }".to_owned(),

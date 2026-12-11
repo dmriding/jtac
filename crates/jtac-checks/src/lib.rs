@@ -8,14 +8,16 @@ mod cache;
 mod cached;
 pub mod diff;
 mod env;
+mod files;
 mod run;
 mod spec;
 mod version;
 
-pub use cache::{Cache, CacheError, CacheKey, MemoryCache, lookup, store};
+pub use cache::{Cache, CacheError, CacheKey, Entry, MemoryCache, lookup, store};
 pub use cached::{Checked, run_cached};
 pub use diff::git;
 pub use env::{allowed, scrub};
+pub use files::{Files, files};
 pub use run::{CAPTURE_CAP, Context, NESTED_VAR, Ran, run};
 pub use spec::{Spec, specs};
 pub use version::{PROBE_TIMEOUT, VERSION_CAP, first_line, probe_argv};

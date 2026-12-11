@@ -10,13 +10,13 @@ pub(crate) mod out;
 
 use std::path::Path;
 
-use jtac_checks::Cache;
 use jtac_checks::diff::Adoption;
 use jtac_core::Ts;
 use jtac_policy::Checks;
 use jtac_store::Store;
 
 use crate::cli::CiArgs;
+use crate::judge::Reuse;
 use crate::policy::Loaded;
 use crate::refuse::Refusal;
 use crate::repo::Head;
@@ -73,7 +73,7 @@ pub fn ci(a: &CiArgs, cwd: &Path) -> Result<Printed, Refusal> {
         head,
         base,
         now,
-        Some(&cache as &dyn Cache),
+        Reuse::Tree(&cache),
         &offered,
     )?;
     let bytes = jtac_core::canonical_bytes(&loaded.policy).map_err(Refusal::internal)?;

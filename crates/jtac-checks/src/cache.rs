@@ -6,13 +6,20 @@ use std::collections::BTreeMap;
 use jtac_core::{
     Body, CanonicalError, CheckBody, GitOid, Node, Outcome, Sha256Digest, Ts, canonical_digest,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+use crate::files::Files;
+
+/// How long a pass on the files a check reads stands. A file list says nothing of the clock,
+/// the network or the machine, so a check that depends on one of them is asked again.
+const MAX_AGE_SECS: i64 = 7 * 86_400;
 
 /// What a cached check result is keyed on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CacheKey {
-    /// Git tree the check ran on.
-    pub tree: GitOid,
+    /// The files the check read.
+    pub files: Files,
     /// Hash of the resolved policy.
     pub policy: Sha256Digest,
     /// The check id.
@@ -22,18 +29,22 @@ pub struct CacheKey {
 }
 
 impl CacheKey {
-    /// The key for a fresh, passing check node with a known tool version; `None` otherwise.
-    pub fn of(node: &Node) -> Option<Self> {
+    /// Whether `node` is a fresh pass of this check, under this policy, by a known tool. A
+    /// node holds its tree and not the files its check read, so those are the entry's to say.
+    fn names(&self, node: &Node) -> bool {
         let Body::Check(body) = &node.body else {
-            return None;
+            return false;
         };
-        let fresh_pass = body.outcome == Outcome::Pass && body.cached_from.is_none();
-        (fresh_pass && !body.tool_version.is_empty()).then(|| Self {
-            tree: node.tree,
-            policy: node.policy,
-            id: body.id.clone(),
-            tool_version: body.tool_version.clone(),
-        })
+        let tree = match self.files {
+            Files::Tree(tree) => tree == node.tree,
+            Files::Read(_) => true,
+        };
+        tree && node.policy == self.policy
+            && body.id == self.id
+            && body.outcome == Outcome::Pass
+            && body.cached_from.is_none()
+            && body.tool_version == self.tool_version
+            && !body.tool_version.is_empty()
     }
 
     /// One name per key, usable as a file name.
@@ -42,13 +53,23 @@ impl CacheKey {
     }
 }
 
+/// One kept pass, and what it was kept under.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    /// Its key, whose name the entry is under.
+    pub key: CacheKey,
+    /// The node.
+    pub node: Node,
+}
+
 /// Where cached check nodes live. `store` and `lookup` are the only callers that decide.
 pub trait Cache {
-    /// The node stored under `name`, if any. An entry that cannot be read is a miss.
-    fn get(&self, name: &Sha256Digest) -> Option<Node>;
-    /// Keep `node` under `name`. A write that fails is an error, so a full disk is loud
+    /// The entry under `name`, if any. One that cannot be read is a miss.
+    fn get(&self, name: &Sha256Digest) -> Option<Entry>;
+    /// Keep `entry` under `name`. A write that fails is an error, so a full disk is loud
     /// instead of a silent rerun forever.
-    fn put(&mut self, name: Sha256Digest, node: Node) -> Result<(), CacheError>;
+    fn put(&mut self, name: Sha256Digest, entry: Entry) -> Result<(), CacheError>;
 }
 
 /// Why a cache could not store or look up a node.
@@ -69,41 +90,54 @@ pub enum CacheError {
 
 /// A cache that forgets at exit. Tests and `--preview` use it.
 #[derive(Debug, Default)]
-pub struct MemoryCache(BTreeMap<Sha256Digest, Node>);
+pub struct MemoryCache(BTreeMap<Sha256Digest, Entry>);
 
 impl Cache for MemoryCache {
-    fn get(&self, name: &Sha256Digest) -> Option<Node> {
+    fn get(&self, name: &Sha256Digest) -> Option<Entry> {
         self.0.get(name).cloned()
     }
 
-    fn put(&mut self, name: Sha256Digest, node: Node) -> Result<(), CacheError> {
-        self.0.insert(name, node);
+    fn put(&mut self, name: Sha256Digest, entry: Entry) -> Result<(), CacheError> {
+        self.0.insert(name, entry);
         Ok(())
     }
 }
 
-/// Keep `node` when it is a fresh pass with a known tool version. Returns whether it was kept.
-pub fn store(cache: &mut dyn Cache, node: &Node) -> Result<bool, CacheError> {
-    let Some(key) = CacheKey::of(node) else {
+/// Keep `node` under `key` when it is the fresh pass `key` names. Returns whether it was kept.
+pub fn store(cache: &mut dyn Cache, key: &CacheKey, node: &Node) -> Result<bool, CacheError> {
+    if !key.names(node) {
         return Ok(false);
+    }
+    let entry = Entry {
+        key: key.clone(),
+        node: node.clone(),
     };
-    cache.put(key.name()?, node.clone())?;
+    cache.put(key.name()?, entry)?;
     Ok(true)
 }
 
-/// The cached node for `key`, re-issued at `now` as a hit. A stored node that is not the fresh
-/// pass `key` names is ignored, so a wrong file under a cache name yields a rerun, not a pass.
-pub fn lookup(cache: &dyn Cache, key: &CacheKey, now: Ts) -> Result<Option<Node>, CacheError> {
-    match cache.get(&key.name()?) {
-        Some(original) if CacheKey::of(&original).as_ref() == Some(key) => {
-            Ok(Some(hit(&original, now)?))
-        }
-        _ => Ok(None),
+/// The cached node for `key`, re-issued on `tree` at `now` as a hit. An entry that is not the
+/// fresh pass `key` names, or is too old, is ignored, so a wrong file under a cache name yields
+/// a rerun, not a pass.
+pub fn lookup(
+    cache: &dyn Cache,
+    key: &CacheKey,
+    tree: GitOid,
+    now: Ts,
+) -> Result<Option<Node>, CacheError> {
+    let stands = |e: &Entry| {
+        let age = now.timestamp().as_second() - e.node.ts.timestamp().as_second();
+        let fresh = matches!(key.files, Files::Tree(_)) || (0..=MAX_AGE_SECS).contains(&age);
+        e.key == *key && key.names(&e.node) && fresh
+    };
+    match cache.get(&key.name()?).filter(stands) {
+        Some(e) => Ok(Some(hit(&e.node, tree, now)?)),
+        None => Ok(None),
     }
 }
 
 // Wall time is zero because nothing ran. Only `lookup` calls this, with a check node.
-fn hit(original: &Node, now: Ts) -> Result<Node, CanonicalError> {
+fn hit(original: &Node, tree: GitOid, now: Ts) -> Result<Node, CanonicalError> {
     let body = match &original.body {
         Body::Check(body) => CheckBody {
             duration_ms: 0,
@@ -113,7 +147,7 @@ fn hit(original: &Node, now: Ts) -> Result<Node, CanonicalError> {
         _ => unreachable!("lookup hands hit a check node"),
     };
     Ok(Node {
-        tree: original.tree,
+        tree,
         policy: original.policy,
         ts: now,
         body: Body::Check(body),
@@ -129,6 +163,7 @@ mod tests {
     const POLICY: &str = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     const TS: &str = "2026-10-10T18:30:00Z";
     const LATER: &str = "2026-10-11T18:30:00Z";
+    const OTHER_TREE: &str = "sha1:0000000000000000000000000000000000000001";
 
     fn check(outcome: Outcome, tool_version: &str) -> Node {
         let empty = Capture {
@@ -159,7 +194,7 @@ mod tests {
             unreachable!()
         };
         CacheKey {
-            tree: node.tree,
+            files: Files::Tree(node.tree),
             policy: node.policy,
             id: b.id.clone(),
             tool_version: b.tool_version.clone(),
@@ -168,7 +203,8 @@ mod tests {
 
     #[test]
     fn only_a_fresh_pass_with_a_tool_version_is_stored() {
-        let hit_node = hit(&check(Outcome::Pass, "1.98.0"), TS.parse().unwrap()).unwrap();
+        let pass = check(Outcome::Pass, "1.98.0");
+        let hit_node = hit(&pass, pass.tree, TS.parse().unwrap()).unwrap();
         let rows = [
             ("pass", check(Outcome::Pass, "1.98.0"), true),
             ("fail", check(Outcome::Fail, "1.98.0"), false),
@@ -179,7 +215,11 @@ mod tests {
         ];
         for (name, node, want) in rows {
             let mut cache = MemoryCache::default();
-            assert_eq!(store(&mut cache, &node).unwrap(), want, "{name}");
+            assert_eq!(
+                store(&mut cache, &key(&node), &node).unwrap(),
+                want,
+                "{name}"
+            );
             assert_eq!(cache.0.len(), usize::from(want), "{name}");
         }
     }
@@ -188,9 +228,11 @@ mod tests {
     fn lookup_reissues_the_stored_pass_at_now_pointing_back() {
         let original = check(Outcome::Pass, "1.98.0");
         let mut cache = MemoryCache::default();
-        store(&mut cache, &original).unwrap();
+        store(&mut cache, &key(&original), &original).unwrap();
         let now: Ts = LATER.parse().unwrap();
-        let got = lookup(&cache, &key(&original), now).unwrap().unwrap();
+        let got = lookup(&cache, &key(&original), original.tree, now)
+            .unwrap()
+            .unwrap();
         assert_eq!(got.ts, now);
         assert_eq!((got.tree, got.policy), (original.tree, original.policy));
         let (Body::Check(g), Body::Check(o)) = (&got.body, &original.body) else {
@@ -206,12 +248,62 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_on_the_files_a_check_reads_is_reissued_on_another_tree() {
+        let original = check(Outcome::Pass, "1.98.0");
+        let key = CacheKey {
+            files: Files::Read(Sha256Digest::of(b"its files")),
+            ..key(&original)
+        };
+        let mut cache = MemoryCache::default();
+        assert!(store(&mut cache, &key, &original).unwrap());
+        let now: Ts = LATER.parse().unwrap();
+        let other: GitOid = OTHER_TREE.parse().unwrap();
+        let got = lookup(&cache, &key, other, now).unwrap().unwrap();
+        let Body::Check(body) = &got.body else {
+            unreachable!()
+        };
+        assert_eq!(got.tree, other);
+        assert_eq!(body.cached_from, Some(original.id().unwrap()));
+        let changed = CacheKey {
+            files: Files::Read(Sha256Digest::of(b"its files, edited")),
+            ..key
+        };
+        assert!(lookup(&cache, &changed, other, now).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_pass_on_the_files_a_check_reads_stands_seven_days_and_one_on_the_tree_stands() {
+        let original = check(Outcome::Pass, "1.98.0");
+        let on_tree = key(&original);
+        let on_files = CacheKey {
+            files: Files::Read(Sha256Digest::of(b"its files")),
+            ..on_tree.clone()
+        };
+        let mut cache = MemoryCache::default();
+        for key in [&on_tree, &on_files] {
+            store(&mut cache, key, &original).unwrap();
+        }
+        let rows = [
+            ("2026-10-10T18:29:59Z", false),
+            (TS, true),
+            ("2026-10-17T18:30:00Z", true),
+            ("2026-10-17T18:30:01Z", false),
+        ];
+        for (now, want) in rows {
+            let now: Ts = now.parse().unwrap();
+            let hit = |key| lookup(&cache, key, original.tree, now).unwrap().is_some();
+            assert_eq!((hit(&on_tree), hit(&on_files)), (true, want), "{now}");
+        }
+    }
+
+    #[test]
     fn lookup_misses_on_any_key_change_or_a_wrong_node_under_the_name() {
         let original = check(Outcome::Pass, "1.98.0");
         let mut cache = MemoryCache::default();
-        store(&mut cache, &original).unwrap();
-        let now: Ts = LATER.parse().unwrap();
         let base = key(&original);
+        store(&mut cache, &base, &original).unwrap();
+        let now: Ts = LATER.parse().unwrap();
+        let tree = original.tree;
         let rows = [
             (
                 "other tool version",
@@ -230,9 +322,14 @@ mod tests {
             (
                 "other tree",
                 CacheKey {
-                    tree: "sha1:0000000000000000000000000000000000000001"
-                        .parse()
-                        .unwrap(),
+                    files: Files::Tree(OTHER_TREE.parse().unwrap()),
+                    ..base.clone()
+                },
+            ),
+            (
+                "its files alone, of a pass on the tree",
+                CacheKey {
+                    files: Files::Read(Sha256Digest::of(b"its files")),
                     ..base.clone()
                 },
             ),
@@ -245,21 +342,39 @@ mod tests {
             ),
         ];
         for (name, key) in rows {
-            assert!(lookup(&cache, &key, now).unwrap().is_none(), "{name}");
+            assert!(lookup(&cache, &key, tree, now).unwrap().is_none(), "{name}");
         }
-        cache
-            .put(base.name().unwrap(), check(Outcome::Fail, "1.98.0"))
-            .unwrap();
+        let mut under = |key: &CacheKey, node: Node| {
+            let key = key.clone();
+            cache
+                .put(base.name().unwrap(), Entry { key, node })
+                .unwrap();
+            lookup(&cache, &base, tree, now).unwrap()
+        };
         assert!(
-            lookup(&cache, &base, now).unwrap().is_none(),
+            under(&base, check(Outcome::Fail, "1.98.0")).is_none(),
             "fail under the name"
         );
-        cache
-            .put(base.name().unwrap(), check(Outcome::Pass, "1.99.0"))
-            .unwrap();
         assert!(
-            lookup(&cache, &base, now).unwrap().is_none(),
+            under(&base, check(Outcome::Pass, "1.99.0")).is_none(),
             "other version under the name"
         );
+        let other_tree = Node {
+            tree: OTHER_TREE.parse().unwrap(),
+            ..original.clone()
+        };
+        assert!(
+            under(&base, other_tree).is_none(),
+            "other tree under the name"
+        );
+        let other_key = CacheKey {
+            id: "fmt".into(),
+            ..base.clone()
+        };
+        assert!(
+            under(&other_key, original.clone()).is_none(),
+            "other key under the name"
+        );
+        assert!(under(&base, original).is_some(), "its own pass again");
     }
 }

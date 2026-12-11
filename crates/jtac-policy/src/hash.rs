@@ -61,6 +61,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn each_version_3_key_moves_the_hash_and_an_unused_one_does_not() {
+        let check = "version = 3\n[checks.fmt]\nrun = [\"x\"]\n";
+        let base = hash(check);
+        for key in [
+            "reads = [\"src/**\"]",
+            "env = { A = \"b\" }",
+            "[files]\nunchecked = [\"**/*.md\"]",
+        ] {
+            assert_ne!(hash(&format!("{check}{key}")), base, "{key}");
+        }
+        assert_eq!(hash(&format!("{check}[files]\nunchecked = []")), base);
+    }
+
+    #[test]
     fn required_default_and_explicit_true_hash_the_same() {
         let run = "[checks.fmt]\nrun = [\"cargo\", \"fmt\"]\n";
         assert_eq!(
@@ -120,6 +134,8 @@ pub(crate) mod tests {
             "version = 1\n[checks.\"x\"]\nrun = [\"a b\", \"\\\"q\\\"\"]\nrequired = false\n\
              [integrity]\nmax_added_lines = 9007199254740991\nblock_at = \"minor\"\n\
              [fences]\nforce_push_protected = \"allow\"\n[scope]\npaths = []\n",
+            "version = 3\n[checks.x]\nrun = [\"x\"]\nreads = [\"a/**\"]\nenv = { A = \"1\" }\n\
+             [checks.y]\nrun = [\"y\"]\n[files]\nunchecked = [\"**/*.md\"]\n",
         ];
         for text in texts {
             let policy = parse(text).unwrap();
