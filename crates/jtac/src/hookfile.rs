@@ -57,14 +57,14 @@ pub fn exec_line(exe: &str) -> String {
 }
 
 /// The lines that run jtac in a shell hook someone else wrote. Git's ref lines can be read
-/// once, so they are saved, judged, then handed to the rest of the script; an empty push
-/// still sends jtac a newline, so no bytes at all means something else read them
-/// (`a_foreign_hook_shares_gits_ref_lines_with_jtac`).
+/// once, so they are saved, judged, then handed to the rest of the script
+/// (`a_foreign_hook_shares_gits_ref_lines_with_jtac`). bash carries on past a failed `exec`
+/// redirection, where the rest would read no lines and pass.
 fn chain_lines(exe: &str) -> String {
     format!(
-        "refs=$(cat)\n\
+        "refs=$(cat) || exit 1\n\
          printf '%s\\n' \"$refs\" | '{exe}' hook pre-push \"$@\" || exit 1\n\
-         [ -z \"$refs\" ] || exec <<JTAC_REFS\n\
+         [ -z \"$refs\" ] || exec <<JTAC_REFS || exit 1\n\
          $refs\n\
          JTAC_REFS\n"
     )
@@ -79,7 +79,7 @@ pub fn script(exe: &str) -> Result<String, Refusal> {
 }
 
 /// Keep, write, rewrite, or chmod; `None` when the file is not one jtac wrote, unless `keep`
-/// says the owner put the exec line in it, which is kept as `Foreign` only when git can run
+/// says the owner put jtac's lines in it, which is kept as `Foreign` only when git can run
 /// it. A file with the marker and anything beyond the three lines was edited by hand and is
 /// not rewritten.
 pub fn judge(found: &Found, want: &str, keep: bool) -> Option<Install> {
@@ -132,7 +132,11 @@ pub enum Met {
 
 /// Which hook git runs for a push from `repo`.
 pub fn met(repo: &Path) -> Result<Met, Refusal> {
-    Ok(match read(&dir(repo)?.join("pre-push"))? {
+    let dir = dir(repo)?;
+    if !dir.is_dir() {
+        return Ok(Met::Nothing);
+    }
+    Ok(match read(&dir.join("pre-push"))? {
         Found::File {
             bytes,
             executable: true,
@@ -233,7 +237,8 @@ impl Refusal {
              is reached. Do not delete it to get past this.",
             format!(
                 "Put the lines below at the top of `{path}`, under its `#!` line and before \
-                 anything reads stdin, make it executable, then run `jtac init --keep-hook`, \
+                 anything reads stdin, remove any other line there that runs jtac, make it \
+                 executable, then run `jtac init --keep-hook`, \
                  which keeps the file unread; `git push` of a commit with no root must then \
                  be refused. A hook that is not a shell script runs jtac the same way: git's \
                  ref lines on its stdin, and no push when it exits non-zero.\n{}",

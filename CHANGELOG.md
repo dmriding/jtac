@@ -73,8 +73,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
 
 - (0.2.48) `jtac init` prints other lines for a `pre-push` hook it did not write: they share
   git's ref lines with the rest of the hook. **If a hook of yours carries the old `exec`
-  line after something that reads stdin, replace it:** there jtac had nothing left to judge
-  and every push passed. Such a push now prints `nothing was judged`.
+  line, remove it and put these at the top:** after something that reads stdin, jtac had
+  nothing left to judge and every push passed. Such a push now prints `judged nothing`.
 - (0.2.48) `jtac check` no longer refuses the settings file `jtac init --agent claude-code`
   hides.
 - (0.2.48) `jtac status` notes a clone where no `pre-push` hook runs, or one jtac did not

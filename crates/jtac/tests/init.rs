@@ -520,7 +520,7 @@ fn with_hook(text: impl Fn(&str) -> String) -> (Env, Repo) {
 }
 
 /// Git writes the ref lines once. The printed lines judge them and hand the same ones to the
-/// rest of the hook, which may refuse in its turn; a push of nothing says nothing.
+/// rest of the hook, which may refuse in its turn.
 #[test]
 fn a_foreign_hook_shares_gits_ref_lines_with_jtac() {
     let (env, _bare) = with_hook(|refusal| {
@@ -553,27 +553,27 @@ fn a_foreign_hook_shares_gits_ref_lines_with_jtac() {
         format!("refs/heads/main {head} refs/heads/main {z}\n")
     );
     let (ok, stderr) = push();
-    assert!(ok && !stderr.contains("jtac:"), "{stderr}");
+    assert!(ok && stderr.contains("judged nothing"), "{stderr}");
     assert_eq!(std::fs::read_to_string(&seen).unwrap(), "");
 }
 
-/// jtac cannot tell the two causes of an empty stdin apart, so it names both; its own hook
-/// file has one cause and says nothing.
+/// jtac cannot tell a push of nothing from lines read before it ran, so it names both; its
+/// own hook file reads nothing first and says nothing.
 #[test]
 fn a_hook_that_reads_the_ref_lines_first_is_told_nothing_was_judged() {
-    let (env, _bare) = with_hook(|_| {
-        format!(
-            "#!/bin/sh\ncat > /dev/null\nexec '{}' hook pre-push \"$@\"\n",
-            exe()
-        )
+    let (env, _bare) = with_hook(|refusal| {
+        let lines = chain_lines(refusal);
+        format!("#!/bin/sh\ncat > /dev/null\n{lines}")
     });
     let out = env.run("git", &["push", "origin", "main"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("jtac: note: nothing was judged"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("jtac: note: this run judged"), "{stderr}");
     let hook = env.repo.path().join(".git").join("hooks").join("pre-push");
+    let old = format!("cat > /dev/null\nexec '{}' hook pre-push \"$@\"", exe());
+    std::fs::write(&hook, format!("#!/bin/sh\n{old}\n")).unwrap();
+    let out = env.run("git", &["push", "origin", "main:old"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("jtac: note: this run judged"), "{stderr}");
     std::fs::write(&hook, hook_text(&exe())).unwrap();
     let out = env.run("git", &["push", "origin", "main"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -605,6 +605,8 @@ fn status_says_when_no_hook_of_jtacs_meets_a_push() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(&hook, hook_text(&exe())).unwrap();
         std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o644)).unwrap();
+        says(Some("no pre-push hook runs in this clone"));
+        env.git(&["config", "core.hooksPath", "/dev/null"]);
         says(Some("no pre-push hook runs in this clone"));
     }
 }

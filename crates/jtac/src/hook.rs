@@ -105,12 +105,12 @@ fn unsets(key: &str, origins: &str, root: &Path) -> String {
     seen.join(" and ")
 }
 
-/// What a hook jtac did not write is told when no byte reached jtac: git had nothing to push,
-/// or the hook read the ref lines first, which no push may hide
+/// No ref line and not jtac's own hook: git had nothing to push, or something read the lines
+/// first, which no push may hide
 /// (`a_hook_that_reads_the_ref_lines_first_is_told_nothing_was_judged`).
-const UNJUDGED: &str = "jtac: note: nothing was judged: the pre-push hook here is not jtac's and \
-                        passed on no ref line. If this push moves a ref, the hook read the lines \
-                        first: run `jtac init` for the lines that share them\n";
+const UNJUDGED: &str = "jtac: note: this run judged nothing: no ref line reached it. If the push \
+                        moves a ref, the hook read the lines before jtac did: run `jtac init` \
+                        for the lines that share them\n";
 
 /// Where a refused ref was going, for the message.
 struct At<'a> {
@@ -143,9 +143,8 @@ fn judge(
         return Err(Refusal::mirror(remote, &how));
     }
     if lines.is_empty() {
-        let shared =
-            !stdin.is_empty() || matches!(hookfile::met(&repo), Ok(Met::Jtac | Met::Nothing));
-        let said = if shared { "" } else { UNJUDGED };
+        let ours = matches!(hookfile::met(&repo), Ok(Met::Jtac));
+        let said = if ours { "" } else { UNJUDGED };
         return Ok((said.to_owned(), 0));
     }
     if let Some(path) = repo::grafted(&repo).map_err(|e| Refusal::repository(&e))? {
