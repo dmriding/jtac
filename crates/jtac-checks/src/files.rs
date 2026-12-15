@@ -90,7 +90,11 @@ mod tests {
     ];
 
     fn web(rows: &[(&str, &str)]) -> Files {
-        files(&reads(), "web", tree(), &listing(rows)).0
+        of("web", &listing(rows))
+    }
+
+    fn of(id: &str, rows: &[u8]) -> Files {
+        files(&reads(), id, tree(), rows).0
     }
 
     #[test]
@@ -164,11 +168,21 @@ mod tests {
         assert_eq!(got, (Files::Tree(tree()), vec![]));
     }
 
+    /// One that no list names.
     #[test]
     fn a_path_that_is_not_utf_8_is_read_by_every_check() {
         let mut odd = listing(BASE);
         let base = web(BASE);
         odd.extend_from_slice(b"100644 blob aa\t\xff.ts\0");
         assert_ne!(files(&reads(), "web", tree(), &odd).0, base);
+        assert_ne!(of("api", &odd), of("api", &listing(BASE)));
+    }
+
+    #[test]
+    fn a_path_that_is_not_utf_8_under_a_list_is_that_checks_alone() {
+        let mut odd = listing(BASE);
+        odd.extend_from_slice(b"100644 blob aa\tweb/\xff.ts\0");
+        assert_ne!(of("web", &odd), web(BASE));
+        assert_eq!(of("api", &odd), of("api", &listing(BASE)));
     }
 }

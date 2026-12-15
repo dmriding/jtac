@@ -21,7 +21,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   worktree of the clone; `files.unchecked` names the files that are no check's; `env`
   sets a check's variables. CI takes no such pass, and `jtac check --fresh` takes none.
   Version 1 and 2 files read as they did; a gate older than 0.2.49 refuses a version 3
-  file, so move every gate first.
+  file, so move every gate first. A pass kept before 0.2.49 is not taken: each check runs
+  once after the upgrade.
 
 ### Changed
 

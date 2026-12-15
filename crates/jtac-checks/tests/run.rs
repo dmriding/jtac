@@ -265,7 +265,6 @@ fn a_signal_death_is_error_with_the_negated_signal() {
     assert_eq!((ran.body.outcome, ran.body.exit), (Outcome::Error, -15));
 }
 
-/// The nesting marker is the one name the runner adds itself.
 /// The marker is set last, so no spec a caller builds can switch the nesting fence off.
 #[test]
 fn a_spec_sets_its_own_variables_and_never_the_nesting_marker() {
@@ -280,6 +279,7 @@ fn a_spec_sets_its_own_variables_and_never_the_nesting_marker() {
     assert!(has(format!("{}=1", jtac_checks::NESTED_VAR)), "{out}");
 }
 
+/// The nesting marker is the one name the runner adds itself.
 #[test]
 fn the_child_sees_only_allowlisted_variables_and_the_nesting_marker() {
     let ran = run(&spec(shell("env", "set"), MINUTE), &ctx(CAPTURE_CAP));
