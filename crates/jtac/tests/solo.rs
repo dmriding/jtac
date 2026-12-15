@@ -426,10 +426,12 @@ fn a_failure_that_stops_no_push_does_not_end_the_run() {
 
 /// A check may rewrite what a later one reads: the later failure is judged on the files as
 /// they are then, as the verdict judges them.
+/// The rewrite pins `core.autocrlf`: a check's git reads the machine's system config, which
+/// this harness hides from jtac's.
 #[test]
 fn a_failure_on_files_an_earlier_check_put_back_ends_nothing() {
     let policy = "version = 3\n\
-        [checks.a]\nrun = [\"git\", \"restore\", \"--source=origin/main\", \"--worktree\", \"--\", \"web/a.txt\"]\nreads = [\"api/**\"]\n\
+        [checks.a]\nrun = [\"git\", \"-c\", \"core.autocrlf=false\", \"restore\", \"--source=origin/main\", \"--worktree\", \"--\", \"web/a.txt\"]\nreads = [\"api/**\"]\n\
         [checks.b]\nrun = [\"git\", \"grep\", \"-q\", \"mine\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n\
         [checks.c]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n";
     let (_origin, repo) = clone_with(policy);
