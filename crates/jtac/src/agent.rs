@@ -1,6 +1,6 @@
 //! Whether this process runs inside an agent session (DESIGN.md section 11.6): the marker
 //! the first set variable names. Pure over the environment it is handed; a lever pulled under
-//! a marker records it, the marker never refuses.
+//! a marker records it, and the marker refuses only `jtac because --secret` (decision 77).
 
 /// Variables known agents export to every child, most specific first.
 pub const MARKERS: [&str; 9] = [

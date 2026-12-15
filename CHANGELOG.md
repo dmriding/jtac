@@ -29,10 +29,11 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   check that failed or has not run. `jtac check` runs what is left to run on what is on
   disk, before or after the commit, and `jtac check <id>` runs one check. It needs no key,
   signs nothing and sends nothing.
-- (0.2.50) `jtac because "<reason>"` says why a change does what a clone's own gate stopped
-  its push on, a test gone or a warning silenced; with `--secret`, that one string is no
-  credential, which a person runs. `jtac ledger` counts the pushes judged, the checks run
-  and the reasons given in that clone.
+- (0.2.50) `jtac because "<reason>"` says why a change does what a clone's own gate
+  stopped its push on, a test gone or a warning silenced; with `--secret`, that one
+  string is no credential, which a person runs: an agent session is refused, on its
+  marker alone. `jtac ledger` counts the pushes judged, the checks run and the reasons
+  given in that clone.
 
 ### Changed
 
