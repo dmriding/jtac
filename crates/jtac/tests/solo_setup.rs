@@ -1,0 +1,138 @@
+//! `jtac init --solo` against throwaway repositories (DESIGN.md section 11.11).
+
+use jtac_testkit::Repo;
+
+fn jtac(repo: &Repo, args: &[&str]) -> (i32, String, String) {
+    let out = repo.command(env!("CARGO_BIN_EXE_jtac"), args);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn push(repo: &Repo) -> (i32, String) {
+    let out = repo.command("git", &["push", "origin", "feature"]);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn status(repo: &Repo) -> String {
+    repo.git(&["status", "--porcelain", "--ignored=no"])
+}
+
+/// A clone of a remote with one commit on `main`, on branch `feature`.
+fn cloned() -> (Repo, Repo) {
+    let origin = Repo::bare(&[]);
+    let seed = Repo::clone_of(&origin);
+    seed.write(".gitignore", b"*.profraw\n");
+    seed.write("web/a.txt", b"good\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let repo = Repo::clone_of(&origin);
+    repo.git(&["switch", "-qc", "feature"]);
+    (origin, repo)
+}
+
+fn config_hooks(repo: &Repo) -> bool {
+    let line = repo.git(&["version"]);
+    let number = line
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or_default()
+        .to_owned();
+    let mut parts = number.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (2, 54)
+}
+
+fn leak(repo: &Repo) {
+    let key = format!("key = \"{}{}\"\n", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("src/a.py", key.as_bytes());
+    repo.commit("leak");
+}
+
+#[cfg(unix)]
+fn executable(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn setup_writes_nothing_git_status_shows_and_remove_takes_the_hook_out() {
+    let (_origin, repo) = cloned();
+    let (code, said, _) = jtac(&repo, &["init", "--solo", "--dry-run"]);
+    assert_eq!(code, 0);
+    assert!(said.contains("would write"), "{said}");
+    assert!(!repo.path().join(".git/jtac/policy.toml").exists());
+    let (code, said, err) = jtac(&repo, &["init", "--solo"]);
+    assert_eq!(code, 0, "{err}");
+    let policy = std::fs::read_to_string(repo.path().join(".git/jtac/policy.toml")).unwrap();
+    assert!(policy.contains("version = 3"), "{policy}");
+    assert!(
+        said.contains("next: Make the checks the ones CI runs"),
+        "{said}"
+    );
+    assert_eq!(status(&repo), "");
+    leak(&repo);
+    let (code, err) = push(&repo);
+    assert_ne!(code, 0);
+    assert!(err.contains("JT-SEC-001"), "{err}");
+    let (_, again, _) = jtac(&repo, &["init", "--solo"]);
+    assert!(!again.contains("wrote"), "{again}");
+    let (code, said, _) = jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(code, 0);
+    assert!(said.contains("removed"), "{said}");
+    assert!(said.contains(".git/jtac"), "{said}");
+    assert_eq!(status(&repo), "");
+    assert_eq!(push(&repo).0, 0, "no hook, no gate");
+}
+
+/// A tool such as husky owns `core.hooksPath`, in the tracked files, and puts it back on
+/// every install: jtac's hook lives in config, and git runs the tool's after it.
+#[cfg(unix)]
+#[test]
+fn setup_leaves_git_status_empty_and_the_teams_hook_running() {
+    let (_origin, repo) = cloned();
+    let theirs = "#!/bin/sh\n[ ! -e STOP ] || { echo the team says no >&2; exit 1; }\n";
+    executable(&repo.write(".husky/pre-push", theirs.as_bytes()));
+    repo.commit("the team's hook");
+    repo.git(&["config", "core.hooksPath", ".husky"]);
+    let (code, said, err) = jtac(&repo, &["init", "--solo"]);
+    if !config_hooks(&repo) {
+        assert_eq!(code, 2, "{said}");
+        assert!(err.contains("Install git 2.54 or later"), "{err}");
+        return;
+    }
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("hook.jtac"), "{said}");
+    assert_eq!(status(&repo), "");
+    leak(&repo);
+    let (code, err) = push(&repo);
+    assert_ne!(code, 0);
+    assert!(err.contains("JT-SEC-001"), "{err}");
+    repo.git(&["reset", "-q", "--hard", "HEAD^"]);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("clean");
+    repo.write("STOP", b"");
+    let (code, err) = push(&repo);
+    assert_ne!(code, 0);
+    assert!(err.contains("the team says no"), "{err}");
+    std::fs::remove_file(repo.path().join("STOP")).unwrap();
+    assert_eq!(push(&repo).0, 0);
+    jtac(&repo, &["init", "--solo", "--remove"]);
+    let left = repo.command("git", &["config", "--get-regexp", "^hook\\."]);
+    assert_eq!(left.status.code(), Some(1), "{left:?}");
+}
+
+#[test]
+fn setup_is_refused_where_the_repository_has_a_gate() {
+    let (_origin, repo) = cloned();
+    repo.write(".jtac/policy.toml", b"version = 3\n");
+    repo.commit("the team's gate");
+    let (code, _, err) = jtac(&repo, &["init", "--solo"]);
+    assert_eq!(code, 2);
+    assert!(err.contains("its own gate runs here"), "{err}");
+    assert!(!repo.path().join(".git/jtac/policy.toml").exists());
+}

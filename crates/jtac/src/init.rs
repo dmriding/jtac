@@ -57,6 +57,9 @@ pub fn init(a: &InitArgs, cwd: &Path) -> Result<Printed, Refusal> {
     if a.print_policy {
         return print_policy(cwd);
     }
+    if a.solo {
+        return crate::solo::setup::setup(a, cwd);
+    }
     let plan = gather(a, cwd)?;
     let out = apply(&plan, a.dry_run)?;
     let text = if a.json {

@@ -15,6 +15,13 @@ use crate::refuse::Refusal;
 /// Line 2 of every hook file jtac writes.
 pub const MARKER: &str = "# jtac-hook v1";
 
+/// The first git that runs a hook named in its config, and runs it before the hooks
+/// directory's, so another tool that owns that directory keeps it.
+pub const CONFIG_HOOKS: (u32, u32) = (2, 54);
+
+/// The name jtac's hook has in git config: `hook.jtac.command` and `hook.jtac.event`.
+pub const CONFIG_NAME: &str = "jtac";
+
 /// What is at the hook's path now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -107,8 +114,44 @@ pub fn judge(found: &Found, want: &str, keep: bool) -> Option<Install> {
     }
 }
 
+/// What `hook.jtac.command` runs: git hands it the hook's arguments and stdin.
+pub fn command(exe: &str) -> String {
+    format!("'{exe}' hook pre-push")
+}
+
+/// `major.minor` of `git version`'s line, as Linux, macOS and Windows builds spell it.
+pub fn version(line: &str) -> (u32, u32) {
+    let number = line.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|p| p.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// Whether the git here runs hooks named in config.
+pub fn config_hooks(repo: &Path) -> Result<bool, Refusal> {
+    let out = git(repo, &["version"]).map_err(|e| Refusal::repository(&e.into()))?;
+    Ok(version(&String::from_utf8_lossy(&out)) >= CONFIG_HOOKS)
+}
+
+/// jtac's entry in git config, any scope: its command, and whether it runs at `pre-push`.
+pub fn entry(repo: &Path) -> Result<Option<(String, bool)>, Refusal> {
+    let key = |k: &str| format!("hook.{CONFIG_NAME}.{k}");
+    let fail = |e: crate::repo::RepoError| Refusal::repository(&e);
+    let Some(command) = crate::repo::config(repo, &key("command")).map_err(fail)? else {
+        return Ok(None);
+    };
+    let args = ["config", "--get-all", &key("event")];
+    let events = crate::repo::probe(repo, &args, 1).map_err(fail)?;
+    let pre_push = events.is_some_and(|e| e.lines().any(|l| l.trim() == "pre-push"));
+    Ok(Some((command, pre_push)))
+}
+
+/// Whether `command` is one [`command`] wrote.
+fn runs_jtac(command: &str) -> bool {
+    command.starts_with('\'') && command.ends_with("' hook pre-push")
+}
+
 /// Whether a hook file is the three lines jtac writes.
-fn ours(bytes: &[u8]) -> bool {
+pub fn ours(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
@@ -130,8 +173,13 @@ pub enum Met {
     Nothing,
 }
 
-/// Which hook git runs for a push from `repo`.
+/// Which hook git runs for a push from `repo`: jtac's entry in config first, where this git
+/// reads one.
 pub fn met(repo: &Path) -> Result<Met, Refusal> {
+    let configured = entry(repo)?.is_some_and(|(c, pre_push)| pre_push && runs_jtac(&c));
+    if configured && config_hooks(repo)? {
+        return Ok(Met::Jtac);
+    }
     let dir = dir(repo)?;
     if !dir.is_dir() {
         return Ok(Met::Nothing);
@@ -262,6 +310,21 @@ impl Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_versions_are_read_as_every_platform_spells_them() {
+        for (line, want) in [
+            ("git version 2.54.0", (2, 54)),
+            ("git version 2.53.1\n", (2, 53)),
+            ("git version 2.39.3 (Apple Git-145)", (2, 39)),
+            ("git version 2.45.1.windows.1", (2, 45)),
+            ("git version 3.0.0", (3, 0)),
+            ("not git", (0, 0)),
+        ] {
+            assert_eq!(version(line), want, "{line}");
+        }
+        assert!(version("git version 3.0.0") >= CONFIG_HOOKS);
+    }
 
     const EXE: &str = "/workspace/bin/jtac";
 
