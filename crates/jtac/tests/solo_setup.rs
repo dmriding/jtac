@@ -59,9 +59,19 @@ fn executable(path: &std::path::Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(not(unix))]
+fn executable(_: &std::path::Path) {}
+
 #[test]
 fn setup_writes_nothing_git_status_shows_and_remove_takes_the_hook_out() {
     let (_origin, repo) = cloned();
+    if !config_hooks(&repo) {
+        let (code, _, err) = jtac(&repo, &["init", "--solo"]);
+        assert_eq!(code, 2);
+        assert!(err.contains("Install git 2.54 or later"), "{err}");
+        assert!(!repo.path().join(".git/jtac/policy.toml").exists());
+        return;
+    }
     let (code, said, _) = jtac(&repo, &["init", "--solo", "--dry-run"]);
     assert_eq!(code, 0);
     assert!(said.contains("would write"), "{said}");
@@ -167,6 +177,18 @@ fn setup_says_set_up_only_where_git_runs_the_hook() {
     assert_eq!(code, 0, "{err}");
     let kept = |l: &str| l.starts_with("kept") && l.contains("hook.jtac");
     assert!(said.lines().any(kept), "{said}");
+    let want = repo.git(&["config", "hook.jtac.command"]);
+    repo.git(&["config", "--add", "hook.jtac.command", ""]);
+    let (code, said, err) = jtac(&repo, &["init", "--solo"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        !said.lines().any(kept),
+        "git reads the empty command last: {said}"
+    );
+    assert_eq!(
+        repo.git(&["config", "--get-all", "hook.jtac.command"]),
+        want
+    );
     leak(&repo);
     assert_ne!(push(&repo).0, 0);
 }
@@ -188,7 +210,7 @@ fn setup_and_remove_leave_a_hook_named_jtac_that_is_someone_elses() {
     }
     let (code, said, _) = jtac(&repo, &["init", "--solo", "--remove"]);
     assert_eq!(code, 0);
-    assert!(said.contains("absent"), "{said}");
+    assert!(said.contains("runs something other than jtac"), "{said}");
     let left = repo.git(&["config", "--get-regexp", "^hook\\.jtac\\."]);
     assert_eq!(
         left,
@@ -196,21 +218,57 @@ fn setup_and_remove_leave_a_hook_named_jtac_that_is_someone_elses() {
     );
 }
 
-/// The team commits a policy after the person set up their own: the hook still comes out.
+/// The hook file the repository's `jtac init` writes: the same bytes setup would, which is why
+/// setup writes none.
+fn teams_hook(repo: &Repo) -> (std::path::PathBuf, String) {
+    let teams = format!(
+        "#!/bin/sh\n# jtac-hook v1\nexec '{}' hook pre-push \"$@\"\n",
+        env!("CARGO_BIN_EXE_jtac")
+    );
+    let hook = repo.write(".git/hooks/pre-push", teams.as_bytes());
+    executable(&hook);
+    (hook, teams)
+}
+
+/// The person goes from their own gate to the team's: `--remove` takes the clone's entry
+/// out before the team's policy is committed and after, and never the team's hook file.
 #[test]
 fn remove_works_after_the_repository_gains_a_gate() {
     let (_origin, repo) = cloned();
+    if !config_hooks(&repo) {
+        return;
+    }
     let (code, _, err) = jtac(&repo, &["init", "--solo"]);
     assert_eq!(code, 0, "{err}");
+    let (hook, teams) = teams_hook(&repo);
     repo.write(".jtac/policy.toml", b"version = 3\n");
+    let (code, said, err) = jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("removed"), "{said}");
     repo.commit("the team's gate");
     assert_eq!(jtac(&repo, &["init", "--solo"]).0, 2);
     let (code, said, err) = jtac(&repo, &["init", "--solo", "--remove"]);
     assert_eq!(code, 0, "{err}");
-    assert!(said.contains("removed"), "{said}");
+    assert!(said.contains("absent"), "{said}");
     let left = repo.command("git", &["config", "--get-regexp", "^hook\\."]);
     assert_eq!(left.status.code(), Some(1), "{left:?}");
-    assert!(!repo.path().join(".git/hooks/pre-push").exists());
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), teams);
+}
+
+/// `--remove` reads no commit, so a branch with none takes the hook out too.
+#[test]
+fn remove_works_on_a_branch_with_no_commits() {
+    let (_origin, repo) = cloned();
+    if !config_hooks(&repo) {
+        return;
+    }
+    assert_eq!(jtac(&repo, &["init", "--solo"]).0, 0);
+    let (hook, teams) = teams_hook(&repo);
+    repo.git(&["checkout", "-q", "--orphan", "fresh"]);
+    let (code, said, err) = jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("removed"), "{said}");
+    assert_eq!(std::fs::read_to_string(&hook).unwrap(), teams);
 }
 
 #[test]

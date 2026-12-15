@@ -158,11 +158,11 @@ pub fn commands(repo: &Path, local: bool) -> Result<Vec<String>, Refusal> {
     if local {
         args.insert(1, "--local");
     }
-    let out = crate::repo::probe(repo, &args, 1).map_err(|e| Refusal::repository(&e))?;
-    Ok((out.unwrap_or_default().split('\0'))
-        .filter(|c| !c.is_empty())
-        .map(str::to_owned)
-        .collect())
+    let Some(out) = crate::repo::probe(repo, &args, 1).map_err(|e| Refusal::repository(&e))? else {
+        return Ok(Vec::new());
+    };
+    let values = out.strip_suffix('\0').unwrap_or(&out);
+    Ok(values.split('\0').map(str::to_owned).collect())
 }
 
 /// Whether `command` is one [`command`] wrote.
@@ -170,8 +170,13 @@ pub fn runs_jtac(command: &str) -> bool {
     command.starts_with('\'') && command.ends_with("' hook pre-push")
 }
 
+/// Whether `command` is someone's own hook: an empty one runs nothing and is nobody's.
+pub fn foreign(command: &str) -> bool {
+    !command.is_empty() && !runs_jtac(command)
+}
+
 /// Whether a hook file is the three lines jtac writes.
-pub fn ours(bytes: &[u8]) -> bool {
+fn ours(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
