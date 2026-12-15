@@ -112,26 +112,32 @@ pub fn exempt(remote_ref: &str, delete: bool) -> Option<Pass> {
     Some(if delete { Pass::Delete } else { named })
 }
 
-/// Decide one ref. Order: exempt names, the old tip this clone must hold, the fence, then
-/// coverage. The fence is judged before the root, because a root on a rewound tip would
-/// otherwise read as a pass; the old tip comes first because its policy is half the fence.
+/// What settles a ref before anything the tip has: the old tip this clone must hold, the
+/// fence, then a deletion; `None` leaves it to the tip. The old tip comes first because its
+/// policy is half the fence.
+pub fn settled(u: &RefUpdate) -> Option<Decision> {
+    if u.history == History::Unknown {
+        return Some(Decision::Refuse(Refuse::Unknown));
+    }
+    if u.protected && u.deny_force {
+        if u.delete {
+            return Some(Decision::Refuse(Refuse::Delete));
+        }
+        if u.history == History::Rewinds {
+            return Some(Decision::Refuse(Refuse::Rewind));
+        }
+    }
+    u.delete.then_some(Decision::Pass(Pass::Delete))
+}
+
+/// Decide one ref. Order: exempt names, what [`settled`] says, then coverage. The fence is
+/// judged before the root, because a root on a rewound tip would otherwise read as a pass.
 pub fn decide(u: &RefUpdate) -> Decision {
     if let Some(pass) = exempt(&u.remote_ref, u.delete) {
         return Decision::Pass(pass);
     }
-    if u.history == History::Unknown {
-        return Decision::Refuse(Refuse::Unknown);
-    }
-    if u.protected && u.deny_force {
-        if u.delete {
-            return Decision::Refuse(Refuse::Delete);
-        }
-        if u.history == History::Rewinds {
-            return Decision::Refuse(Refuse::Rewind);
-        }
-    }
-    if u.delete {
-        return Decision::Pass(Pass::Delete);
+    if let Some(decision) = settled(u) {
+        return decision;
     }
     match &u.tip {
         // A failure record is no root; the store refuses one under the roots' refs.

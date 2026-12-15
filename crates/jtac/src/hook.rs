@@ -13,7 +13,9 @@ use jtac_store::Store;
 
 use crate::hookfile::{self, Met};
 use crate::refuse::Refusal;
+use crate::repo::Head;
 use crate::rootpush::{GUARD, Range};
+use crate::solo::Solo;
 use crate::{coverage, repo, rootpush, update};
 
 /// What the hook wrote to stderr and how it exited: 0 lets the push proceed, 1 refuses it,
@@ -43,6 +45,7 @@ pub fn pre_push(
 #[derive(Debug, PartialEq, Eq)]
 struct Line<'a> {
     raw: &'a str,
+    name: &'a str,
     local: &'a str,
     remote_ref: &'a str,
     old: &'a str,
@@ -55,8 +58,9 @@ fn lines(stdin: &str) -> Result<Vec<Line<'_>>, Refusal> {
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(|l| match l.rsplitn(4, ' ').collect::<Vec<_>>()[..] {
-            [old, remote_ref, local, _] => Ok(Line {
+            [old, remote_ref, local, name] => Ok(Line {
                 raw: l,
+                name,
                 local,
                 remote_ref,
                 old,
@@ -163,6 +167,11 @@ fn judge(
     let mut refused = false;
     let mut ranges = Vec::new();
     for line in &lines {
+        if let Some((said, goes)) = ctx.solo(line)? {
+            out.push_str(&said);
+            refused |= !goes;
+            continue;
+        }
         let (decision, stale) = ctx.decide(line, &mut out, &mut ranges)?;
         let at = At {
             remote,
@@ -208,6 +217,31 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// One line under the clone's own gate, `None` where the team's judges it, as it does a
+    /// branch that holds its policy on the remote, whatever is pushed over it. A tag on no
+    /// commit carries none, and is the team's to pass.
+    fn solo(&self, line: &Line) -> Result<Option<(String, bool)>, Refusal> {
+        let local = self.oid(line.local, line)?;
+        let old = self.oid(line.old, line)?;
+        let peel = |l: GitOid| repo::peel(&self.repo, &self.format, &l.hex());
+        let tip = match local.map(peel).transpose() {
+            Ok(tip) => tip,
+            Err(_) => return Ok(None),
+        };
+        let r = update::Ref {
+            remote: self.named,
+            url: Some(self.url),
+            remote_ref: line.remote_ref,
+            old,
+        };
+        let was = old.and_then(|o| peel(o).ok());
+        let heads: Vec<&Head> = tip.iter().chain(&was).collect();
+        match Solo::open(&self.repo, &self.store, &heads)? {
+            Some(solo) => solo.push(tip.as_ref(), &r, line.name).map(Some),
+            None => Ok(None),
+        }
+    }
+
     /// One line's decision, with the tip's own root ref when it exists and did not count.
     /// Notes go to `out`; a ref that passed on a root adds its range.
     fn decide(
@@ -487,12 +521,14 @@ mod tests {
             vec![
                 Line {
                     raw: &push,
+                    name: "refs/heads/main",
                     local: &a,
                     remote_ref: "refs/heads/main",
                     old: &z
                 },
                 Line {
                     raw: &delete,
+                    name: "(delete)",
                     local: &z,
                     remote_ref: "refs/heads/x",
                     old: &a
@@ -503,8 +539,13 @@ mod tests {
         let spaced = format!("main@{{0 days ago}} {a} refs/heads/topic {z}");
         let got = lines(&spaced).unwrap();
         assert_eq!(
-            (got[0].local, got[0].remote_ref, got[0].old),
-            (a.as_str(), "refs/heads/topic", z.as_str())
+            (got[0].name, got[0].local, got[0].remote_ref, got[0].old),
+            (
+                "main@{0 days ago}",
+                a.as_str(),
+                "refs/heads/topic",
+                z.as_str()
+            )
         );
         for bad in [
             "refs/heads/main",

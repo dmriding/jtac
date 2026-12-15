@@ -89,8 +89,12 @@ pub(crate) fn check(views: &[View], integrity: &Integrity) -> Vec<Finding> {
         .collect()
 }
 
-/// The line, trimmed and capped.
+/// The line, trimmed and capped; never one that holds a credential, since a message is printed
+/// and kept (`a_line_shown_never_holds_a_credential`).
 pub(crate) fn shown(text: &str) -> String {
+    if super::sec::shape(text).is_some() {
+        return "a line with a credential-shaped string, not shown".to_owned();
+    }
     let text = text.trim();
     match text.char_indices().nth(60) {
         Some((i, _)) => format!("{}…", &text[..i]),
@@ -102,6 +106,14 @@ pub(crate) fn shown(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::diff::change::{Blob, Change};
+
+    #[test]
+    fn a_line_shown_never_holds_a_credential() {
+        let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+        let line = format!("k = \"{key}\"  # noqa: S105");
+        assert!(!shown(&line).contains(&key), "{}", shown(&line));
+        assert_eq!(shown("  x = 1  # noqa "), "x = 1  # noqa");
+    }
 
     #[test]
     fn suppression_spellings() {

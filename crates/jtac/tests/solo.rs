@@ -1,0 +1,1367 @@
+//! The clone's own gate (DESIGN.md section 11.11) through real pushes to a bare remote: what
+//! stops one, what lets it go, and that nothing of jtac's leaves with it.
+
+use jtac_testkit::Repo;
+use serde_json::Value;
+
+const POLICY: &str = "version = 3\n\
+    [checks.web]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n\
+    [checks.api]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"api/a.txt\"]\nreads = [\"api/**\"]\n\
+    [files]\nunchecked = [\"**/*.md\", \"src/**\"]\n";
+
+struct Ran {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn ran(repo: &Repo, program: &str, args: &[&str]) -> Ran {
+    let out = repo.command(program, args);
+    Ran {
+        code: out.status.code().unwrap_or(-1),
+        stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr: String::from_utf8(out.stderr).unwrap(),
+    }
+}
+
+fn jtac(repo: &Repo, args: &[&str]) -> Ran {
+    ran(repo, env!("CARGO_BIN_EXE_jtac"), args)
+}
+
+fn json(repo: &Repo, args: &[&str]) -> (i32, Value) {
+    let r = jtac(repo, &[args, &["--json"]].concat());
+    let text = if r.stdout.is_empty() {
+        r.stderr
+    } else {
+        r.stdout
+    };
+    (r.code, serde_json::from_str(&text).unwrap())
+}
+
+fn push(repo: &Repo, refspec: &str) -> Ran {
+    ran(repo, "git", &["push", "origin", refspec])
+}
+
+fn gone(repo: &Repo, refspec: &str) -> String {
+    let r = push(repo, refspec);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    r.stderr
+}
+
+fn stopped(repo: &Repo, refspec: &str) -> String {
+    let r = push(repo, refspec);
+    assert_ne!(r.code, 0, "{}", r.stderr);
+    r.stderr
+}
+
+fn standing<'a>(v: &'a Value, id: &str) -> &'a str {
+    let checks = v["checks"].as_array().unwrap();
+    let row = checks.iter().find(|c| c["id"] == id);
+    row.unwrap()["standing"].as_str().unwrap()
+}
+
+fn kinds(v: &Value) -> Vec<&str> {
+    let stops = v["stops"].as_array().unwrap();
+    stops.iter().map(|s| s["kind"].as_str().unwrap()).collect()
+}
+
+/// The clone's policy and hook, where `jtac init` will put them.
+fn own_gate(repo: &Repo, policy: &str) {
+    repo.write(".git/jtac/policy.toml", policy.as_bytes());
+    let exe = env!("CARGO_BIN_EXE_jtac").replace('\\', "/");
+    let script = format!("#!/bin/sh\nexec '{exe}' hook pre-push \"$@\"\n");
+    let hook = repo.write(".git/hooks/pre-push", script.as_bytes());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let _ = hook;
+}
+
+/// A remote whose `main` passes both checks, and a clone of it on `feature`. `policy` is the
+/// clone's.
+fn clone_with(policy: &str) -> (Repo, Repo) {
+    let origin = Repo::bare(&[]);
+    let seed = Repo::clone_of(&origin);
+    seed.write(".gitignore", b"*.profraw\n");
+    seed.write("web/a.txt", b"good\n");
+    seed.write("api/a.txt", b"good\n");
+    seed.write("README.md", b"one\n");
+    seed.commit("base");
+    seed.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    let repo = Repo::clone_of(&origin);
+    own_gate(&repo, policy);
+    repo.git(&["switch", "-qc", "feature"]);
+    (origin, repo)
+}
+
+fn cloned() -> (Repo, Repo) {
+    clone_with(POLICY)
+}
+
+#[test]
+fn a_push_goes_when_the_checks_its_change_touches_have_passed_and_takes_nothing_of_jtacs() {
+    let (origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("not run on these files yet: `web`\n"),
+        "{said}"
+    );
+    assert!(said.contains("Run `jtac check`"), "{said}");
+    let (code, v) = json(&repo, &["status"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unproved"]), "{v}");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"CLEARED HOT".into()), "{v}");
+    assert_eq!(
+        (standing(&v, "web"), standing(&v, "api")),
+        ("passed", "untouched")
+    );
+    assert_eq!(v["notes"], Value::Array(vec![]), "{v}");
+    assert_eq!(json(&repo, &["status"]).0, 0);
+    let said = gone(&repo, "feature");
+    assert!(said.contains("cleared: `web` passed\n"), "{said}");
+    let refs = origin.git(&["for-each-ref", "--format=%(refname)"]);
+    assert_eq!(refs, "refs/heads/feature\nrefs/heads/main");
+    assert_eq!(repo.git(&["for-each-ref", "refs/jtac"]), "");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    let said = gone(&repo, "feature");
+    assert!(
+        said.contains("cleared: `web` passed\n"),
+        "no file of it changed: {said}"
+    );
+}
+
+#[test]
+fn a_check_that_failed_stops_the_push_until_it_passes() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (1, &"ABORT".into()), "{v}");
+    assert_eq!(kinds(&v), ["failed"]);
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("check `web` failed on these files, exit 1"),
+        "{said}"
+    );
+    assert!(
+        said.contains("Run `git grep -q good -- web/a.txt`"),
+        "{said}"
+    );
+    repo.write("web/a.txt", b"good, again\n");
+    let (code, v) = json(&repo, &["check", "web"]);
+    assert_eq!((code, &v["banner"]), (0, &"PASS".into()), "{v}");
+    repo.commit("fixed");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn a_failed_check_shows_the_end_of_what_it_printed() {
+    let policy = "version = 3\n[checks.web]\nrun = [\"git\", \"cat-file\", \"-t\", \"nope\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let r = jtac(&repo, &["check"]);
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stdout
+            .contains("     | fatal: Not a valid object name nope\n"),
+        "{}",
+        r.stdout
+    );
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("  | fatal: Not a valid object name nope\n"),
+        "{said}"
+    );
+}
+
+/// The quick order: prove it, then commit it.
+#[test]
+fn a_pass_on_what_is_on_disk_stands_once_it_is_committed() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.write("web/new.txt", b"new\n");
+    repo.git(&["add", "web/a.txt"]);
+    let before = repo.git(&["status", "--porcelain"]);
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!(code, 0, "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("Not committed: `web/a.txt`, `web/new.txt`."),
+        "{note}"
+    );
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        before,
+        "the index is the dev's"
+    );
+    repo.git(&["commit", "-qm", "half of it"]);
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("not run on these files yet: `web`"), "{said}");
+    repo.commit("the rest");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn a_second_worktree_and_another_branch_take_the_pass() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    let linked = Repo::empty();
+    let at = linked.path().to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", "-q", "-b", "other", &at]);
+    linked.write("README.md", b"two\n");
+    linked.git(&["commit", "-qam", "docs"]);
+    gone(&linked, "other");
+}
+
+/// A run on files that moved under it is no one tree's.
+#[test]
+fn a_run_whose_files_changed_under_it_is_not_kept() {
+    let policy = "version = 3\n[checks.web]\nrun = [\"git\", \"config\", \"-f\", \"web/out\", \"a.b\", \"c\"]\nreads = [\"web/**\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unproved"]), "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(
+        note.starts_with("`web/out` changed while check `web` ran"),
+        "{note}"
+    );
+    repo.write(".git/info/exclude", b"/web/out\n");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["notes"]), (0, &Value::Array(vec![])), "{v}");
+}
+
+#[test]
+fn a_secret_a_later_commit_took_out_still_stops_the_push() {
+    let (_origin, repo) = cloned();
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    let added = repo.commit("notes");
+    repo.write("notes.md", b"gone\n");
+    repo.commit("take it out");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("JT-SEC-001"), "{said}");
+    let back = repo.git(&["rev-parse", &format!("{added}^")]);
+    let reset = format!("`git reset --soft {}`", &back[..12]);
+    assert!(said.contains(&reset), "{said}");
+    assert!(!said.contains(&key), "{said}");
+    repo.git(&["tag", "v1"]);
+    assert!(
+        stopped(&repo, "v1").contains("JT-SEC-001"),
+        "a tag publishes it too"
+    );
+    repo.git(&["tag", "-d", "v1"]);
+    repo.git(&["reset", "--soft", &back[..12]]);
+    repo.commit("notes, without it");
+    assert_eq!(
+        repo.git(&["show", "HEAD:notes.md"]),
+        "gone",
+        "the work is kept"
+    );
+    gone(&repo, "feature");
+    repo.git(&["reset", "-q", "--hard", "origin/main"]);
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!(
+        (code, kinds(&v)),
+        (1, vec!["secret"]),
+        "before the commit: {v}"
+    );
+}
+
+/// One that already left is no news at each push after it, and a merge of the default branch
+/// answers for none of the commits it brings.
+#[test]
+fn a_secret_the_remote_already_holds_stops_nothing() {
+    let (origin, repo) = cloned();
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    let other = Repo::clone_of(&origin);
+    other.write("theirs.md", format!("{key}\n").as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["merge", "-q", "--no-edit", "origin/main"]);
+    gone(&repo, "feature");
+}
+
+/// The failure is found by running the check there, on a clone that has what it needs, and
+/// never by jtac on a bare copy of main, where it would fail for want of that.
+#[test]
+fn a_check_that_failed_before_the_change_lets_the_push_go_and_says_so() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("bad on main");
+    repo.git(&[
+        "push",
+        "-q",
+        "--no-verify",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    repo.write("web/b.txt", b"mine\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 1);
+    let said = stopped(&repo, "feature");
+    let main = repo.git(&["rev-parse", "origin/main"]);
+    assert!(
+        said.contains(&format!("`git switch --detach {}`", &main[..12])),
+        "{said}"
+    );
+    repo.git(&["switch", "-q", "--detach", "origin/main"]);
+    let r = jtac(&repo, &["check", "web"]);
+    assert_eq!(r.code, 1);
+    assert!(r.stdout.contains("and not by this change"), "{}", r.stdout);
+    repo.git(&["switch", "-q", "feature"]);
+    let said = gone(&repo, "feature");
+    assert!(
+        said.contains("`web` failed, exit 1, as it did before this change"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_check_this_machine_cannot_run_is_never_called_passed_and_stops_nothing() {
+    let policy = "version = 3\n\
+        [checks.e2e]\nci = { workflow = \".github/workflows/ci.yml\" }\n\
+        [checks.gone]\nrun = [\"no-such-program-here\"]\n\
+        [checks.loose]\nrun = [\"git\", \"cat-file\", \"-t\", \"nope\"]\nrequired = false\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("not run on these files yet: `gone`\n"),
+        "{said}"
+    );
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!(code, 0, "{v}");
+    for id in ["e2e", "gone"] {
+        assert_eq!(standing(&v, id), "elsewhere");
+    }
+    let said = gone(&repo, "feature");
+    for part in [
+        "`e2e` not proven here: CI runs it",
+        "`gone` not proven here: no `no-such-program-here` on this machine",
+        "`loose` failed, exit 128 (not required)",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+}
+
+/// A push from an editor or a bare shell sees another `PATH`: what was proved stands, what was
+/// not is not excused, and another version of the tool is asked again.
+#[cfg(unix)]
+#[test]
+fn a_shell_that_cannot_see_a_tool_lets_no_check_through() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let policy = "version = 3\n[checks.web]\nrun = [\"deno\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    let path = std::env::var("PATH").unwrap();
+    let git = std::env::split_paths(&path).map(|d| d.join("git"));
+    let git = git.into_iter().find(|g| g.is_file()).unwrap();
+    let bin = |name: &str| repo.path().join(".git").join(name);
+    for (dir, version) in [("bare", None), ("one", Some("1")), ("two", Some("2"))] {
+        std::fs::create_dir(bin(dir)).unwrap();
+        symlink(&git, bin(dir).join("git")).unwrap();
+        if let Some(v) = version {
+            let script = format!("#!/bin/sh\necho {v}\n");
+            let tool = repo.write(&format!(".git/{dir}/deno"), script.as_bytes());
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let under = |dir: &str, args: &[&str]| {
+        let path = bin(dir).to_string_lossy().into_owned();
+        let out = repo.command_with(env!("CARGO_BIN_EXE_jtac"), args, &[("PATH", &path)]);
+        out.status.code().unwrap()
+    };
+    assert_eq!(under("bare", &["status"]), 1, "never run");
+    assert_eq!(under("one", &["check"]), 0);
+    assert_eq!(under("one", &["status"]), 0);
+    assert_eq!(under("bare", &["status"]), 0, "it passed");
+    assert_eq!(under("two", &["status"]), 1, "another version");
+}
+
+#[test]
+fn a_policy_in_a_commit_outranks_the_clones_own() {
+    let (origin, repo) = cloned();
+    let status = |repo: &Repo| jtac(repo, &["status"]).stderr;
+    let other = Repo::clone_of(&origin);
+    other.write(".jtac/policy.toml", b"version = 1\n");
+    other.commit("the team's");
+    other.git(&["push", "-q", "origin", "main"]);
+    assert_eq!(status(&repo), "", "before this clone has seen it");
+    repo.git(&["fetch", "-q", "origin"]);
+    assert!(status(&repo).contains("HEAD has no `.jtac/policy.toml`"));
+    assert!(stopped(&repo, "feature").contains("HEAD has no `.jtac/policy.toml`"));
+    repo.git(&["merge", "-q", "--ff-only", "origin/main"]);
+    let r = jtac(&repo, &["check", "web"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr
+            .contains("names one check, and a root needs them all"),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn the_fence_holds_and_jtacs_own_refs_and_deletions_are_told_apart() {
+    let (_origin, repo) = cloned();
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    gone(&repo, "feature:main");
+    let said = stopped(&repo, "+feature~1:main");
+    assert!(said.contains("takes back"), "{said}");
+    assert!(stopped(&repo, ":main").contains("deletes a protected branch"));
+    gone(&repo, "feature");
+    gone(&repo, "+feature~1:feature");
+    gone(&repo, ":feature");
+    let said = stopped(&repo, "HEAD:refs/jtac/roots/ab/abc");
+    assert!(said.contains("is jtac's own ref"), "{said}");
+    repo.git(&["tag", "v1"]);
+    gone(&repo, "v1");
+    gone(&repo, ":v1");
+}
+
+#[test]
+fn a_clone_that_cannot_name_the_default_branch_is_refused_and_a_new_remote_is_all_change() {
+    let (_origin, repo) = cloned();
+    repo.git(&["remote", "set-head", "origin", "--delete"]);
+    let r = jtac(&repo, &["status"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr.contains("git remote set-head origin --auto"),
+        "{}",
+        r.stderr
+    );
+    let bare = Repo::bare(&[]);
+    let new = Repo::clone_of(&bare);
+    own_gate(&new, POLICY);
+    new.write("web/a.txt", b"good\n");
+    new.write("api/a.txt", b"good\n");
+    new.commit("first");
+    let (code, v) = json(&new, &["check"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        (standing(&v, "web"), standing(&v, "api")),
+        ("passed", "passed")
+    );
+    gone(&new, "HEAD:refs/heads/main");
+}
+
+#[test]
+fn what_the_clones_own_gate_does_not_do_is_refused_by_name() {
+    let (_origin, repo) = cloned();
+    let rows: &[(&[&str], &str)] = &[
+        (&["check", "--preview"], "`--preview` does nothing"),
+        (&["check", "--base", "main"], "`--base` does nothing"),
+        (&["check", "--push", "origin"], "`--push` does nothing"),
+        (&["check", "wbe"], "names no check `wbe`"),
+    ];
+    for (args, want) in rows {
+        let r = jtac(&repo, args);
+        assert_eq!((r.code, r.stdout.as_str()), (2, ""), "{args:?}");
+        assert!(r.stderr.contains(want), "{args:?}: {}", r.stderr);
+    }
+    repo.write(".git/jtac/policy.toml", b"version = 3\nnope = 1\n");
+    let r = jtac(&repo, &["check"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains(".git/jtac/policy.toml"), "{}", r.stderr);
+    assert!(stopped(&repo, "feature").contains(".git/jtac/policy.toml"));
+}
+
+#[test]
+fn a_check_named_passes_only_when_it_ran_and_passed() {
+    let policy = "version = 3\n\
+        [checks.e2e]\nci = { workflow = \".github/workflows/ci.yml\" }\n\
+        [checks.gone]\nrun = [\"no-such-program-here\"]\n\
+        [checks.ok]\nrun = [\"git\", \"--version\"]\n\
+        [checks.loose]\nrun = [\"git\", \"cat-file\", \"-t\", \"nope\"]\nrequired = false\n";
+    let (_origin, repo) = clone_with(policy);
+    for (id, code) in [("e2e", 1), ("gone", 1), ("loose", 1), ("ok", 0)] {
+        let (got, v) = json(&repo, &["check", id]);
+        let banner = if code == 0 { "PASS" } else { "ABORT" };
+        assert_eq!((got, &v["banner"]), (code, &banner.into()), "{id}: {v}");
+    }
+}
+
+#[test]
+fn a_break_undone_on_disk_alone_is_not_cleared() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("break it");
+    repo.write("web/a.txt", b"good\n");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"PASS".into()), "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(note.contains("Not committed: `web/a.txt`."), "{note}");
+    stopped(&repo, "feature");
+    repo.commit("mend it");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn another_repository_inside_this_one_is_no_file_of_it() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    repo.git(&["worktree", "add", "-q", "-b", "other", "nested/linked"]);
+    repo.git(&["init", "-q", "nested/empty"]);
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"CLEARED HOT".into()), "{v}");
+    gone(&repo, "feature");
+}
+
+/// A check reads the disk, so a pass is never kept for what only the index or HEAD holds.
+#[test]
+fn a_file_git_was_told_to_hide_is_read_as_it_is_on_disk() {
+    let policy =
+        "version = 3\n[checks.web]\nrun = [\"git\", \"--version\"]\nreads = [\"web/**\"]\n";
+    for mark in ["--skip-worktree", "--assume-unchanged"] {
+        let (_origin, repo) = clone_with(policy);
+        repo.write("web/a.txt", b"never checked\n");
+        repo.commit("web");
+        repo.git(&["update-index", mark, "web/a.txt"]);
+        let listed = repo.git(&["ls-files", "-v", "web/a.txt"]);
+        repo.write("web/a.txt", b"only here\n");
+        let (_, v) = json(&repo, &["check"]);
+        assert_eq!(v["banner"], "PASS", "{mark}: {v}");
+        stopped(&repo, "feature");
+        assert_eq!(repo.git(&["ls-files", "-v", "web/a.txt"]), listed, "{mark}");
+    }
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"never checked\n");
+    repo.commit("web");
+    repo.git(&["sparse-checkout", "set", "api"]);
+    assert!(!repo.path().join("web/a.txt").exists());
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(kinds(&v), ["unproved"], "{v}");
+    stopped(&repo, "feature");
+    assert!(!repo.path().join("web/a.txt").exists());
+}
+
+/// Fresh worktrees hold no submodule, and a sparse one not every file.
+#[cfg(unix)]
+#[test]
+fn a_check_that_reads_what_is_not_checked_out_is_not_run() {
+    let policy =
+        "version = 3\n[checks.all]\nrun = [\"sh\", \"-c\", \"! grep -q bad sub/deep/a.txt\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    let allow = ["-c", "protocol.file.allow=always"];
+    let at = |r: &Repo| r.path().to_string_lossy().into_owned();
+    let deep = Repo::init(&[]);
+    deep.write("a.txt", b"bad\n");
+    deep.commit("deep");
+    let sub = Repo::init(&[]);
+    sub.git(
+        &[
+            &allow[..],
+            &["submodule", "--quiet", "add", &at(&deep), "deep"],
+        ]
+        .concat(),
+    );
+    sub.commit("sub");
+    repo.git(
+        &[
+            &allow[..],
+            &["submodule", "--quiet", "add", &at(&sub), "sub"],
+        ]
+        .concat(),
+    );
+    repo.commit("sub");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!(
+        (code, kinds(&v)),
+        (1, vec!["unproved"]),
+        "one inside it: {v}"
+    );
+    let how = v["stops"][0]["how"].as_str().unwrap();
+    assert!(how.contains("--init --recursive"), "{how}");
+    let update = ["submodule", "--quiet", "update", "--init", "--recursive"];
+    repo.git(&[&allow[..], &update].concat());
+    let linked = Repo::empty();
+    let at = linked.path().to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", "-q", "--detach", &at]);
+    let (code, v) = json(&linked, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unproved"]), "{v}");
+    let how = v["stops"][0]["how"].as_str().unwrap();
+    assert!(
+        how.contains("Check `all` reads `sub`, which this work tree"),
+        "{how}"
+    );
+    assert_eq!(standing(&json(&repo, &["check"]).1, "all"), "failed");
+    let (code, v) = json(&linked, &["check"]);
+    assert_eq!(
+        (code, kinds(&v)),
+        (1, vec!["failed"]),
+        "known, so it stands: {v}"
+    );
+    stopped(&repo, "feature");
+
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.write("src/tests/test_a.py", b"def test_a():\n    assert 1\n");
+    repo.commit("web");
+    repo.git(&["sparse-checkout", "set", "api"]);
+    assert!(!repo.path().join("web/a.txt").exists());
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unproved"]), "{v}");
+    assert_eq!(
+        v["notes"],
+        Value::Array(vec![]),
+        "nothing is gone from the tree: {v}"
+    );
+    let how = v["stops"][0]["how"].as_str().unwrap();
+    assert!(how.contains("`web/a.txt`"), "{how}");
+    repo.git(&["sparse-checkout", "add", "web", "src"]);
+    assert_eq!(json(&repo, &["check"]).1["banner"], "CLEARED HOT");
+    gone(&repo, "feature");
+}
+
+/// A file no list names is every check's, so naming it is the way out of a sparse checkout
+/// that lacks it.
+#[test]
+fn a_file_no_check_reads_outside_a_sparse_checkout_is_named_unchecked() {
+    let policy =
+        "version = 3\n[checks.web]\nrun = [\"git\", \"--version\"]\nreads = [\"web/**\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"changed\n");
+    repo.commit("web");
+    repo.git(&["sparse-checkout", "set", "web"]);
+    assert!(!repo.path().join("api/a.txt").exists());
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unproved"]), "{v}");
+    let how = v["stops"][0]["how"].as_str().unwrap();
+    assert!(how.contains("`[files] unchecked`"), "{how}");
+    let named = format!("{policy}[files]\nunchecked = [\"api/**\"]\n");
+    repo.write(".git/jtac/policy.toml", named.as_bytes());
+    assert_eq!(json(&repo, &["check"]).1["banner"], "CLEARED HOT");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn a_submodule_edited_in_place_is_proved_for_no_commit() {
+    let policy = "version = 3\n[checks.all]\nrun = [\"git\", \"--version\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    let sub = Repo::init(&[]);
+    sub.write("a.txt", b"one\n");
+    sub.commit("sub");
+    let from = sub.path().to_string_lossy().into_owned();
+    let allow = ["-c", "protocol.file.allow=always"];
+    repo.git(&[&allow[..], &["submodule", "--quiet", "add", &from, "sub"]].concat());
+    repo.commit("sub");
+    repo.write("sub/a.txt", b"edited\n");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(v["banner"], "PASS", "{v}");
+    stopped(&repo, "feature");
+    repo.write("sub/a.txt", b"one\n");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(v["banner"], "CLEARED HOT", "{v}");
+}
+
+#[test]
+fn a_branch_that_holds_the_teams_policy_keeps_its_fence() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.git(&["switch", "-qc", "release"]);
+    let policy = "version = 1\n[fences]\nprotected_branches = [\"release\"]\n";
+    other.write(".jtac/policy.toml", policy.as_bytes());
+    let held = other.commit("the team's");
+    other.git(&["push", "-q", "origin", "release"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    let said = stopped(&repo, ":release");
+    assert!(said.contains("deletes a protected branch"), "{said}");
+    stopped(&repo, "+origin/main:release");
+    assert_eq!(origin.git(&["rev-parse", "release"]), held);
+}
+
+#[cfg(unix)]
+fn script(repo: &Repo, path: &str, text: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let tool = repo.write(path, format!("#!/bin/sh\n{text}\n").as_bytes());
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tool.to_string_lossy().into_owned()
+}
+
+/// What a run knows less of changes nothing: one that wrote where it reads, one whose program
+/// was not there.
+#[cfg(unix)]
+#[test]
+fn a_failure_stands_until_the_check_passes() {
+    let repo_of = |run: &str, reads: &str| {
+        clone_with(&format!(
+            "version = 3\n[checks.web]\nrun = [\"{run}\"]\n{reads}"
+        ))
+    };
+    let (_origin, repo) = repo_of("./.git/tool", "reads = [\"web/**\"]\n");
+    let text = "[ -f .git/broken ] && { echo x >> web/log; exit 1; }\nexit 0";
+    script(&repo, ".git/tool", text);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    repo.write(".git/broken", b"");
+    assert_eq!(json(&repo, &["check", "--fresh"]).0, 1);
+    repo.remove("web/log");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("check `web` failed"), "{said}");
+
+    let (_origin, repo) = repo_of("sometool", "");
+    script(&repo, ".git/bin/sometool", "exit 1");
+    let path = std::env::var("PATH").unwrap();
+    let with = format!("{}:{path}", repo.path().join(".git/bin").display());
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let exe = env!("CARGO_BIN_EXE_jtac");
+    let out = repo.command_with(exe, &["check"], &[("PATH", &with)]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json(&repo, &["check"]).0, 1, "not here is not a pass");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("check `web` failed"), "{said}");
+}
+
+/// The run's own `PATH` is the one that finds the program.
+#[cfg(unix)]
+#[test]
+fn a_check_whose_own_path_holds_its_program_is_run() {
+    let (_origin, repo) = clone_with("version = 3\n");
+    let tool = script(&repo, ".git/bin/sometool", "exit 0");
+    let bin = tool.strip_suffix("/sometool").unwrap();
+    let policy = format!(
+        "version = 3\n[checks.web]\nrun = [\"sometool\"]\nenv = {{ PATH = \"{bin}:/usr/bin:/bin\" }}\n"
+    );
+    own_gate(&repo, &policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, standing(&v, "web")), (0, "passed"), "{v}");
+}
+
+/// Nobody rewrites the default branch to push a branch off it.
+#[test]
+fn a_secret_on_origins_default_branch_is_no_push_to_a_forks() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    other.write("theirs.md", format!("{key}\n").as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["pull", "-q", "--ff-only", "origin", "main"]);
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    let fork = Repo::bare(&[]);
+    let at = fork.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "fork", &at]);
+    let r = ran(&repo, "git", &["push", "fork", "feature"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let r = ran(&repo, "git", &["push", &at, "feature:again"]);
+    assert_eq!(r.code, 0, "by its URL: {}", r.stderr);
+}
+
+#[test]
+fn a_secret_only_another_remote_holds_stops_a_push_elsewhere() {
+    let (origin, repo) = cloned();
+    let private = Repo::bare(&[]);
+    let at = private.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "private", &at]);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    repo.commit("notes");
+    repo.git(&["push", "-q", "--no-verify", "private", "feature"]);
+    assert!(stopped(&repo, "feature").contains("JT-SEC-001"));
+    let url = origin.path().to_string_lossy().into_owned();
+    let r = ran(&repo, "git", &["push", &url, "feature"]);
+    assert_ne!(r.code, 0);
+    assert!(r.stderr.contains("JT-SEC-001"), "{}", r.stderr);
+}
+
+#[test]
+fn a_secret_only_a_merge_holds_stops_the_push() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.write("README.md", b"theirs\n");
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.write("README.md", b"mine\n");
+    repo.commit("mine");
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.command("git", &["merge", "-q", "origin/main"]);
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("README.md", format!("both\n{key}\n").as_bytes());
+    repo.commit("merge");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("JT-SEC-001 blocker README.md:2"), "{said}");
+}
+
+/// A pattern that matches nothing makes its check read every file, what another's list names
+/// among them.
+#[test]
+fn a_check_that_reads_every_file_is_not_kept_when_any_of_them_changed() {
+    let policy = "version = 3\n\
+        [checks.web]\nrun = [\"git\", \"config\", \"-f\", \"api/out\", \"a.b\", \"c\"]\nreads = [\"web/**\", \"wbe/**\"]\n\
+        [checks.api]\nrun = [\"git\", \"--version\"]\nreads = [\"api/**\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"edited\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "web"]);
+    assert_eq!((code, standing(&v, "web")), (1, "unproved"), "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("`api/out` changed while check `web` ran"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_branch_that_is_not_checked_out_is_told_to_be() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"good, again\n");
+    let tip = repo.commit("web");
+    repo.git(&["switch", "-q", "main"]);
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains(&format!("First check out the branch at {}", &tip[..12])),
+        "{said}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_git_cannot_read_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_origin, repo) = cloned();
+    let shut = repo.write("shut.txt", b"x\n");
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&shut).is_ok() {
+        return;
+    }
+    let r = jtac(&repo, &["check"]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("shut.txt"), "{}", r.stderr);
+    assert!(r.stderr.contains(".git/info/exclude"), "{}", r.stderr);
+    repo.write(".git/info/exclude", b"shut.txt\n");
+    assert_eq!(jtac(&repo, &["check"]).code, 0);
+}
+
+const SILENCED: &[u8] = b"#[allow(dead_code)]\nfn a() {}\n";
+
+#[test]
+fn a_judgement_call_stops_the_push_until_someone_says_why_and_is_asked_about_once() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("silence it");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["unsaid"]), "{v}");
+    assert_eq!(v["noted"][0]["reason"], Value::Null, "{v}");
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("one thing here needs a reason:\n  | JT-SUP-001"),
+        "{said}"
+    );
+    assert!(said.contains("jtac because \"<reason>\""), "{said}");
+
+    let r = jtac(&repo, &["because", "  "]);
+    assert_eq!(r.code, 2);
+    assert!(r.stderr.contains("the reason is blank"), "{}", r.stderr);
+    let r = jtac(&repo, &["because", "the caller is in the next change"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(
+        r.stdout.contains("kept on feature: the caller"),
+        "{}",
+        r.stdout
+    );
+    assert_eq!(json(&repo, &["check"]).1["banner"], "CLEARED HOT");
+    let said = gone(&repo, "feature");
+    let noted = "src/a.rs:1: ";
+    assert!(said.contains("jtac: noted: JT-SUP-001"), "{said}");
+    assert!(
+        said.contains(noted) && said.contains("; because: the caller is"),
+        "{said}"
+    );
+    let r = jtac(&repo, &["because", "again"]);
+    assert!(
+        r.stdout.contains("nothing on feature needs a reason"),
+        "{}",
+        r.stdout
+    );
+
+    repo.write("src/a.rs", &[b"\n\n", SILENCED].concat());
+    repo.commit("the same one, further down");
+    gone(&repo, "feature");
+    repo.write("src/b.rs", SILENCED);
+    repo.commit("another file");
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("one thing here needs a reason"), "{said}");
+    assert!(
+        said.contains("| JT-SUP-001 ") && said.contains("src/b.rs"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_reason_holds_under_the_branchs_name_and_no_other() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    let tip = repo.commit("silence it");
+    jtac(&repo, &["because", "said on feature"]);
+    repo.git(&["switch", "-qc", "other"]);
+    let said = stopped(&repo, "other");
+    assert!(said.contains("needs a reason"), "{said}");
+    gone(&repo, "other:feature");
+    gone(&repo, "feature:third");
+    repo.git(&["switch", "-q", "main"]);
+    let said = stopped(&repo, "other");
+    let want = format!("First check out the branch at {}", &tip[..12]);
+    assert!(said.contains(&want), "{said}");
+    repo.git(&["switch", "-q", "--detach", "other"]);
+    let r = jtac(&repo, &["because", "said on the commit"]);
+    assert!(r.stdout.contains(&format!("kept on {tip}")), "{}", r.stdout);
+    gone(&repo, "HEAD:refs/heads/fourth");
+    gone(&repo, "other");
+}
+
+#[test]
+fn a_reason_clears_no_secret_and_no_failed_check() {
+    let (_origin, repo) = cloned();
+    let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+    repo.write("notes.md", format!("{key}\n").as_bytes());
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("both");
+    let (_, v) = json(&repo, &["check"]);
+    assert_eq!(kinds(&v), ["secret", "failed"], "{v}");
+    let r = jtac(&repo, &["because", "both are fine"]);
+    assert!(r.stdout.contains("none kept"), "{}", r.stdout);
+    assert_eq!(kinds(&json(&repo, &["status"]).1), ["secret", "failed"]);
+    let kept = std::fs::read_to_string(repo.path().join(".git/jtac/ledger.jsonl")).unwrap();
+    assert!(!kept.contains(&key), "{kept}");
+}
+
+#[test]
+fn the_ledger_counts_what_happened_and_stops_no_push() {
+    let (_origin, repo) = cloned();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("break it");
+    assert_eq!(json(&repo, &["check"]).0, 1);
+    stopped(&repo, "feature");
+    stopped(&repo, ":main");
+    repo.write("web/a.txt", b"good, again\n");
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("mend it");
+    jtac(&repo, &["because", "a reason"]);
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    gone(&repo, "feature");
+    let file = repo.path().join(".git/jtac/ledger.jsonl");
+    let mut text = std::fs::read_to_string(&file).unwrap();
+    text.push_str("\n{\"v\":2,\"kind\":\"later\"}");
+    std::fs::write(&file, &text).unwrap();
+
+    let (code, v) = json(&repo, &["ledger"]);
+    let counts = ["cleared", "stopped", "runs", "failed", "unread"];
+    let got = counts.map(|key| v[key].as_u64().unwrap());
+    assert_eq!((code, got), (0, [1, 2, 2, 1, 1]), "{v}");
+    assert_eq!(v["stops"], serde_json::json!({"failed": 1, "fence": 1}));
+    assert_eq!(v["entries"].as_array().unwrap().len(), 6, "{v}");
+    let r = jtac(&repo, &["ledger"]);
+    assert!(
+        r.stdout.contains("pushes  1 cleared, 2 stopped"),
+        "{}",
+        r.stdout
+    );
+    assert!(r.stdout.contains("on feature: a reason"), "{}", r.stdout);
+
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    repo.git(&["push", "-q", "--no-verify", "origin", "HEAD:main"]);
+    repo.write("README.md", b"two\n");
+    repo.commit("docs");
+    let said = gone(&repo, "feature");
+    assert!(said.contains("jtac: note: "), "{said}");
+    assert!(said.contains("ledger.jsonl"), "{said}");
+    assert_eq!(jtac(&repo, &["ledger"]).code, 2);
+}
+
+#[test]
+fn a_reason_and_the_ledger_are_refused_where_the_clone_has_no_gate_of_its_own() {
+    let repo = Repo::init(&[]);
+    repo.write("README.md", b"one\n");
+    repo.commit("base");
+    for args in [&["because", "x"][..], &["ledger"]] {
+        let r = jtac(&repo, args);
+        assert_eq!((r.code, r.stdout.as_str()), (2, ""), "{args:?}");
+        let want = format!("`jtac {}` is for a clone with a gate of its own", args[0]);
+        assert!(r.stderr.contains(&want), "{}", r.stderr);
+    }
+}
+
+/// What `check` clears is what the hook lets go, whatever else is on disk.
+#[test]
+fn a_judgement_call_undone_on_disk_alone_is_not_cleared() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("silence it");
+    repo.write("src/a.rs", b"fn a() {}\n");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"PASS".into()), "{v}");
+    let note = v["notes"][0].as_str().unwrap();
+    assert!(
+        note.contains("stops on: one thing here needs a reason."),
+        "{note}"
+    );
+    let r = jtac(&repo, &["because", "for now"]);
+    assert!(r.stdout.contains("kept on feature"), "{}", r.stdout);
+    assert_eq!(json(&repo, &["check"]).1["banner"], "CLEARED HOT");
+    gone(&repo, "feature");
+}
+
+fn aws() -> String {
+    format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP")
+}
+
+/// A message quotes the line it is of.
+#[test]
+fn the_ledger_never_holds_the_text_of_what_was_found() {
+    let (_origin, repo) = cloned();
+    let word = format!("hunter{}", "2x9q");
+    let line = format!(
+        "k = \"{}\"  # noqa: S105\npassword = \"{word}\"  # nosec\n",
+        aws()
+    );
+    repo.write("src/tests/a.py", line.as_bytes());
+    repo.commit("both");
+    stopped(&repo, "feature");
+    assert_eq!(jtac(&repo, &["because", "a fixture"]).code, 0);
+    stopped(&repo, "feature");
+    let kept = std::fs::read_to_string(repo.path().join(".git/jtac/ledger.jsonl")).unwrap();
+    assert!(
+        kept.contains("JT-SUP-001") && kept.contains("JT-SEC-001"),
+        "{kept}"
+    );
+    for text in [&aws()[..], &word, "noqa"] {
+        assert!(!kept.contains(text), "{text}: {kept}");
+    }
+}
+
+#[test]
+fn a_line_of_the_ledger_cut_short_costs_no_other() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.rs", SILENCED);
+    repo.commit("silence it");
+    stopped(&repo, "feature");
+    let file = repo.path().join(".git/jtac/ledger.jsonl");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, &text[..text.len() - 9]).unwrap();
+    jtac(&repo, &["because", "a reason"]);
+    gone(&repo, "feature");
+    assert_eq!(json(&repo, &["ledger"]).1["unread"], 1);
+}
+
+/// What the remote already holds is not this push's leak, however the line is moved about.
+#[test]
+fn a_secret_line_the_remote_holds_is_said_and_stops_nothing() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.write(
+        "src/a.py",
+        format!("a = 1\nkey = \"{}\"\n", aws()).as_bytes(),
+    );
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    other.git(&["switch", "-qc", "theirs"]);
+    let more = format!("more = \"{}{}\"\n", "AKIA", "ZZZZZZZZZZZZZZZZ");
+    other.write("src/b.py", more.as_bytes());
+    other.commit("more of theirs");
+    other.git(&["push", "-q", "origin", "theirs"]);
+    other.git(&["switch", "-q", "main"]);
+    other.write("README.md", b"two\n");
+    other.commit("docs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", "origin"]);
+
+    repo.git(&["reset", "-q", "--hard", "origin/main"]);
+    let moved = format!("if a:\n    key = \"{}\"\n", aws());
+    repo.write("src/a.py", moved.as_bytes());
+    repo.write("src/copy.py", moved.as_bytes());
+    repo.commit("indent it and copy it");
+    let said = gone(&repo, "feature");
+    assert!(
+        said.contains("src/copy.py:2: credential-shaped string"),
+        "{said}"
+    );
+    assert!(
+        said.contains("because: the remote holds this line already"),
+        "{said}"
+    );
+
+    repo.git(&["switch", "-qc", "rebased", "origin/theirs"]);
+    repo.git(&["rebase", "-q", "origin/main"]);
+    gone(&repo, "rebased");
+    repo.write(
+        "src/c.py",
+        format!("new = \"{}{}\"\n", "AKIA", "YYYYYYYYYYYYYYYY").as_bytes(),
+    );
+    repo.commit("one of our own");
+    assert!(stopped(&repo, "rebased").contains("src/c.py:1"));
+}
+
+#[test]
+fn a_line_the_remote_holds_part_of_is_new() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.write(
+        "src/a.py",
+        format!("OLD_PASSWORD=abcd{}efgh\n", "1234").as_bytes(),
+    );
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["pull", "-q", "--ff-only", "origin", "main"]);
+    let both = format!("OLD_PASSWORD=abcd{}efgh\nPASSWORD=abcd{}\n", "1234", "1234");
+    repo.write("src/a.py", both.as_bytes());
+    repo.commit("a new one");
+    assert!(stopped(&repo, "feature").contains("src/a.py:2"));
+}
+
+#[test]
+fn a_private_key_is_known_by_the_whole_of_it() {
+    let pem = |body: &str| {
+        let (a, b) = ("-----BEGIN ", "PRIVATE KEY-----");
+        format!("{a}{b}\n{body}\n-----END {b}\n")
+    };
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.write("src/tests/a.pem", pem("AAAA").as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["pull", "-q", "--ff-only", "origin", "main"]);
+    repo.write("src/tests/b.pem", pem("BBBB").as_bytes());
+    repo.commit("another");
+    assert!(stopped(&repo, "feature").contains("private key block"));
+}
+
+/// Tests are full of made-up passwords; a key someone issued is one wherever it is.
+#[test]
+fn a_password_in_a_test_is_asked_about_and_an_issued_key_there_is_stopped() {
+    let (_origin, repo) = cloned();
+    let word = format!("password = \"hunter{}\"\n", "2x9q");
+    repo.write("src/tests/login.py", word.as_bytes());
+    repo.commit("a test");
+    let (_, v) = json(&repo, &["status"]);
+    assert_eq!(kinds(&v), ["unsaid"], "{v}");
+    assert_eq!(jtac(&repo, &["because", "a made-up login"]).code, 0);
+    let said = gone(&repo, "feature");
+    assert!(said.contains("because: a made-up login"), "{said}");
+    let other = format!("password = \"hunter{}\"\n", "7k4w");
+    repo.write("src/login.py", other.as_bytes());
+    repo.commit("one that is no test's");
+    assert!(stopped(&repo, "feature").contains("src/login.py:1"));
+    repo.git(&["reset", "-q", "--hard", "HEAD^"]);
+    let both = format!("{word}key = \"{}\"\n", aws());
+    repo.write("src/tests/login.py", both.as_bytes());
+    repo.commit("an issued one");
+    jtac(&repo, &["because", "made up too"]);
+    assert!(stopped(&repo, "feature").contains("src/tests/login.py:2"));
+}
+
+#[test]
+fn a_person_can_say_a_string_is_no_secret_and_an_agent_cannot() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    repo.commit("a sample");
+    let at = format!("{}:src/a.py:1", &repo.git(&["rev-parse", "HEAD"])[..12]);
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains(&format!("`jtac because --secret {at} \"<reason>\"`")),
+        "{said}"
+    );
+    let args = ["because", "--secret", &at, "a sample from the docs"];
+    let exe = env!("CARGO_BIN_EXE_jtac");
+    let out = repo.command_with(exe, &args, &[("CLAUDECODE", "1")]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        said.contains("is for a person") && said.contains("fence"),
+        "{said}"
+    );
+    let r = jtac(&repo, &["because", "--secret", "src/a.py:1", "x"]);
+    assert_eq!(r.code, 2);
+    assert!(
+        r.stderr
+            .contains("Copy the place from what stopped the push"),
+        "{}",
+        r.stderr
+    );
+    stopped(&repo, "feature");
+    assert_eq!(jtac(&repo, &args).code, 0);
+    let said = gone(&repo, "feature");
+    assert!(said.contains("because: a sample from the docs"), "{said}");
+    gone(&repo, "feature:another-name");
+    let two = format!(
+        "key = \"{}\"\nnew = \"{}{}\"\n",
+        aws(),
+        "AKIA",
+        "YYYYYYYYYYYYYYYY"
+    );
+    repo.write("src/a.py", two.as_bytes());
+    repo.commit("another");
+    assert!(stopped(&repo, "feature").contains("src/a.py:2"));
+}
+
+/// One string is excused, not a line: a later commit can put another on it. It is the same
+/// string pushed anywhere.
+#[test]
+fn a_reason_for_a_secret_is_for_its_string_wherever_it_goes() {
+    let (_origin, repo) = cloned();
+    repo.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    repo.commit("one");
+    let first = repo.git(&["rev-parse", "HEAD"]);
+    let other = format!("key = \"{}{}\"\n", "AKIA", "YYYYYYYYYYYYYYYY");
+    repo.write("src/a.py", other.as_bytes());
+    repo.commit("another on its line");
+    let second = repo.git(&["rev-parse", "HEAD"]);
+    let at = |c: &str| format!("{}:src/a.py:1", &c[..12]);
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains(&at(&first)) && said.contains(&at(&second)),
+        "{said}"
+    );
+    let second = jtac(&repo, &["because", "--secret", &at(&second), "a sample"]);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert!(stopped(&repo, "feature").contains(&at(&first)));
+    let fork = Repo::bare(&[]);
+    let url = fork.path().to_string_lossy().into_owned();
+    repo.git(&["remote", "add", "fork", &url]);
+    assert_ne!(ran(&repo, "git", &["push", "fork", "feature"]).code, 0);
+    assert_eq!(
+        jtac(&repo, &["because", "--secret", &at(&first), "too"]).code,
+        0
+    );
+    let r = ran(&repo, "git", &["push", "fork", "feature"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    gone(&repo, "feature");
+}
+
+/// The fix it names works from another branch, with a merge on top, after a push, and where
+/// nothing of the history is on origin yet.
+#[test]
+fn the_secrets_fix_works_where_it_was_said() {
+    let (origin, repo) = cloned();
+    repo.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    repo.commit("leak");
+    let other = Repo::clone_of(&origin);
+    other.write("README.md", b"two\n");
+    other.commit("docs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["merge", "-q", "--no-edit", "origin/main"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let base = repo.git(&["rev-parse", "origin/main"]);
+    repo.git(&["switch", "-qc", "elsewhere", "origin/main"]);
+    let said = stopped(&repo, "feature");
+    let first = format!("First check out the branch at {}", &tip[..12]);
+    let reset = format!("`git reset --soft {}`", &base[..12]);
+    assert!(said.contains(&first) && said.contains(&reset), "{said}");
+    repo.git(&["switch", "-q", "feature"]);
+    repo.git(&["reset", "--soft", &base[..12]]);
+    repo.write("src/a.py", b"key = load()\n");
+    repo.commit("no leak");
+    gone(&repo, "feature");
+
+    let origin = Repo::bare(&[]);
+    let repo = Repo::clone_of(&origin);
+    own_gate(&repo, "version = 3\n");
+    repo.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    repo.commit("the first");
+    let said = stopped(&repo, "HEAD:refs/heads/main");
+    assert!(
+        said.contains("`git checkout --orphan <new-branch>`"),
+        "{said}"
+    );
+    repo.git(&["checkout", "-q", "--orphan", "clean"]);
+    repo.write("src/a.py", b"key = load()\n");
+    repo.commit("the first");
+    gone(&repo, "clean:main");
+
+    let (origin, repo) = cloned();
+    repo.write("NOTES.md", b"mine\n");
+    repo.commit("pushed");
+    gone(&repo, "feature");
+    let pushed = repo.git(&["rev-parse", "HEAD"]);
+    repo.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    repo.commit("leak");
+    let other = Repo::clone_of(&origin);
+    other.write("OTHER.md", b"theirs\n");
+    other.commit("docs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["merge", "-q", "--no-edit", "origin/main"]);
+    let said = stopped(&repo, "feature");
+    let reset = format!("`git reset --soft {}`", &pushed[..12]);
+    let again = "Then make the merges that came after it again.";
+    assert!(said.contains(&reset) && said.contains(again), "{said}");
+    repo.git(&["reset", "--soft", &pushed[..12]]);
+    repo.write("src/a.py", b"key = load()\n");
+    repo.commit("no leak");
+    repo.git(&["merge", "-q", "--no-edit", "origin/main"]);
+    gone(&repo, "feature");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_secret_in_a_merge_is_found_whatever_its_path_and_not_for_a_rename() {
+    use std::os::unix::ffi::OsStrExt;
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    let long = format!("key = \"{}\"\n{}", aws(), "x = 1\n".repeat(20));
+    other.write("src/old.py", long.as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "main"]);
+    repo.write("README.md", b"mine\n");
+    repo.commit("mine");
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["merge", "-q", "--no-commit", "--no-ff", "origin/main"]);
+    repo.git(&["mv", "src/old.py", "src/new.py"]);
+    repo.write("src/new.py", format!("{long}y = 2\n").as_bytes());
+    repo.commit("merge and rename");
+    let said = gone(&repo, "feature");
+    assert!(!said.contains("JT-SEC-001"), "{said}");
+
+    repo.git(&["reset", "-q", "--hard", "HEAD^"]);
+    repo.git(&["merge", "-q", "--no-commit", "--no-ff", "origin/main"]);
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.py");
+    let new = format!("key = \"{}{}\"\n", "AKIA", "YYYYYYYYYYYYYYYY");
+    std::fs::write(repo.path().join("src").join(name), new).unwrap();
+    repo.commit("merge and leak");
+    assert!(stopped(&repo, "+feature").contains("JT-SEC-001"));
+}
+
+#[test]
+fn a_remote_pushed_to_elsewhere_than_it_is_fetched_from_answers_for_nothing() {
+    let (origin, repo) = cloned();
+    let other = Repo::clone_of(&origin);
+    other.git(&["switch", "-qc", "leaky"]);
+    other.write("src/a.py", format!("key = \"{}\"\n", aws()).as_bytes());
+    other.commit("theirs");
+    other.git(&["push", "-q", "origin", "leaky"]);
+    repo.git(&["fetch", "-q", "origin"]);
+    repo.git(&["reset", "-q", "--hard", "origin/leaky"]);
+    let fork = Repo::bare(&[]);
+    let at = fork.path().to_string_lossy().into_owned();
+    repo.git(&["config", "remote.origin.pushurl", &at]);
+    assert!(stopped(&repo, "feature").contains("JT-SEC-001"));
+    repo.git(&["config", "--unset", "remote.origin.pushurl"]);
+    gone(&repo, "feature");
+    repo.git(&["remote", "set-url", "--add", "origin", &at]);
+    assert!(stopped(&repo, "feature").contains("JT-SEC-001"));
+}

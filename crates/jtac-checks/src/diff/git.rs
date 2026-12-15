@@ -2,9 +2,12 @@
 //! blobs. Impure, argv arrays only (DESIGN.md section 8); which base to diff against is the
 //! caller's (section 10.3).
 
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
 
+use super::batch::each;
 use super::change::{Blob, Change};
 
 /// A git call that could not answer. Every variant refuses; nothing falls back to an empty
@@ -29,6 +32,12 @@ pub enum GitError {
         /// Its stderr, first line.
         stderr: String,
     },
+    /// `cat-file --batch` output this reader could not follow, or an object it does not have.
+    #[error("git cat-file --batch: {what}")]
+    Batch {
+        /// What was wrong.
+        what: String,
+    },
     /// `diff --raw -z` output this reader could not follow.
     #[error("unreadable `git diff --raw` entry: {entry}")]
     Raw {
@@ -43,25 +52,35 @@ const SUBMODULE: &str = "160000";
 /// is absent, so a path that became or replaced a gitlink reads as deleted or added; an absent
 /// side is all zeroes in either object format.
 pub fn changes(repo: &Path, base: &str, tip: &str) -> Result<Vec<Change>, GitError> {
-    let raw = git(
-        repo,
-        &[
-            "diff",
-            "--raw",
-            "-M",
-            "-z",
-            "--no-abbrev",
-            "--no-color",
-            "--end-of-options",
-            base,
-            tip,
-            "--",
-        ],
-    )?;
+    changes_in(repo, base, tip, None)
+}
+
+/// [`changes`], of those only the ones at a path in `only`. Renames are paired first, and a
+/// path git names in bytes is matched as this reader shows it, so no pathspec does it
+/// (`a_secret_in_a_merge_is_found_whatever_its_path_and_not_for_a_rename`).
+pub fn changes_in(
+    repo: &Path,
+    base: &str,
+    tip: &str,
+    only: Option<&[String]>,
+) -> Result<Vec<Change>, GitError> {
+    let args = [
+        "diff",
+        "--raw",
+        "-M",
+        "-z",
+        "--no-abbrev",
+        "--no-color",
+        "--end-of-options",
+        base,
+        tip,
+        "--",
+    ];
+    let raw = git(repo, &args)?;
     let mut fields = raw
         .split(|&b| b == 0)
         .map(|f| String::from_utf8_lossy(f).into_owned());
-    let mut changes = Vec::new();
+    let mut raw = Vec::new();
     while let Some(entry) = fields.next() {
         if entry.is_empty() {
             continue;
@@ -86,20 +105,42 @@ pub fn changes(repo: &Path, base: &str, tip: &str) -> Result<Vec<Change>, GitErr
         } else {
             (None, first)
         };
-        let blob = |mode: &str, sha: &str| -> Result<Option<Blob>, GitError> {
-            if sha.bytes().all(|b| b == b'0') || mode == SUBMODULE {
-                return Ok(None);
-            }
-            Ok(Some(Blob::of(&git(repo, &["cat-file", "blob", sha])?)))
+        if only.is_some_and(|only| !only.contains(&path)) {
+            continue;
+        }
+        let side = |mode: &str, sha: &str| {
+            let none = sha.bytes().all(|b| b == b'0') || mode == SUBMODULE;
+            (!none).then(|| sha.to_owned())
         };
-        changes.push(Change {
-            path,
-            from,
-            old: blob(old_mode, old_sha)?,
-            new: blob(new_mode, new_sha)?,
-        });
+        raw.push((path, from, side(old_mode, old_sha), side(new_mode, new_sha)));
     }
-    Ok(changes)
+    let shas: Vec<String> = (raw.iter())
+        .flat_map(|(_, _, old, new)| [old, new])
+        .flatten()
+        .cloned()
+        .collect();
+    let mut read = Vec::with_capacity(shas.len());
+    each(repo, &shas, |object| {
+        read.push(object.map(|o| Blob::of(&o.bytes)));
+    })?;
+    let mut blobs = read.into_iter().zip(&shas);
+    let mut blob = |side: Option<String>| match side.and_then(|_| blobs.next()) {
+        None => Ok(None),
+        Some((Some(blob), _)) => Ok(Some(blob)),
+        Some((None, sha)) => Err(GitError::Batch {
+            what: format!("this clone does not hold {sha}"),
+        }),
+    };
+    raw.into_iter()
+        .map(|(path, from, old, new)| {
+            Ok(Change {
+                path,
+                from,
+                old: blob(old)?,
+                new: blob(new)?,
+            })
+        })
+        .collect()
 }
 
 /// The merge base of `a` and `b`.
@@ -152,8 +193,80 @@ pub fn git_output(
     stdin: Option<&[u8]>,
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, GitError> {
-    use std::io::Write;
-    use std::process::Stdio;
+    let mut child = command(repo, args, env)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .spawn()
+        .map_err(|source| unspawned(args, source))?;
+    let feeder = stdin.map(|bytes| feed(&mut child, bytes.to_vec()));
+    let out = child
+        .wait_with_output()
+        .map_err(|source| unspawned(args, source))?;
+    if let Some(feeder) = feeder
+        && let Err(e) = feeder.join().expect("the feeder thread does not panic")
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        return Err(unspawned(args, e));
+    }
+    Ok(out)
+}
+
+/// [`git_with`] with its stdout handed to `read` as it comes. What `read` refuses is the
+/// answer, whatever the exit; an exit that is not zero is one too.
+pub(crate) fn streamed(
+    repo: &Path,
+    args: &[&str],
+    stdin: Vec<u8>,
+    read: impl FnOnce(&mut dyn BufRead) -> Result<(), GitError>,
+) -> Result<(), GitError> {
+    let mut child = command(repo, args, &[])
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|source| unspawned(args, source))?;
+    let feeder = feed(&mut child, stdin);
+    let mut pipe = child.stderr.take().expect("stderr was piped");
+    let stderr = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        let _ = pipe.read_to_end(&mut said);
+        said
+    });
+    let mut out = BufReader::new(child.stdout.take().expect("stdout was piped"));
+    let got = read(&mut out);
+    drop(out);
+    let status = child.wait().map_err(|source| unspawned(args, source))?;
+    let _ = feeder.join();
+    let stderr = stderr.join().unwrap_or_default();
+    if got.is_ok() && status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&stderr);
+    let failed = GitError::Failed {
+        argv: argv(args),
+        status: status.code(),
+        stderr: stderr.lines().next().unwrap_or_default().to_owned(),
+    };
+    match status.success() || stderr.is_empty() {
+        true => got.and(Err(failed)),
+        false => Err(failed),
+    }
+}
+
+fn unspawned(args: &[&str], source: std::io::Error) -> GitError {
+    GitError::Spawn {
+        argv: argv(args),
+        source,
+    }
+}
+
+fn feed(child: &mut Child, bytes: Vec<u8>) -> JoinHandle<std::io::Result<()>> {
+    let mut pipe = child.stdin.take().expect("stdin was piped");
+    std::thread::spawn(move || pipe.write_all(&bytes))
+}
+
+fn command(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new("git");
     cmd.args(["-c", "core.commitGraph=false"])
         .args(args)
@@ -164,31 +277,9 @@ pub fn git_output(
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         .env("GIT_NO_LAZY_FETCH", "1")
         .envs(env.iter().copied())
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let spawn = |source| GitError::Spawn {
-        argv: argv(args),
-        source,
-    };
-    let mut child = cmd.spawn().map_err(spawn)?;
-    let feeder = stdin.map(|bytes| {
-        let mut pipe = child.stdin.take().expect("stdin was piped");
-        let bytes = bytes.to_vec();
-        std::thread::spawn(move || pipe.write_all(&bytes))
-    });
-    let out = child.wait_with_output().map_err(spawn)?;
-    if let Some(feeder) = feeder
-        && let Err(e) = feeder.join().expect("the feeder thread does not panic")
-        && e.kind() != std::io::ErrorKind::BrokenPipe
-    {
-        return Err(spawn(e));
-    }
-    Ok(out)
+    cmd
 }
 
 /// `word` as one `sh` argument inside a backtick span: as is when every character is plain,

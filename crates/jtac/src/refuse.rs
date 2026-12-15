@@ -31,7 +31,11 @@ const FAIL_CLOSED: &str = "A gate that cannot read the repository refuses rather
                            a check that did not run must never look like one that passed.";
 
 impl Refusal {
-    fn new(what: impl Into<String>, why: impl Into<String>, how: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        what: impl Into<String>,
+        why: impl Into<String>,
+        how: impl Into<String>,
+    ) -> Self {
         Self {
             kind: "negotiation",
             what: what.into(),
@@ -62,7 +66,8 @@ impl Refusal {
             format!("`{command}` is not a command in this release."),
             format!(
                 "jtac {} ships `init`, `check`, `ci`, `status`, `why`, `verify`, `replay`, `audit`, \
-                 `show`, `waive`, `release`, `bench`, `backtest`, and `hook`; exiting zero on \
+                 `show`, `waive`, `release`, `bench`, `backtest`, `because`, `ledger`, and \
+                 `hook`; exiting zero on \
                  anything else would let a hook treat \"not built\" as \"passed\".",
                 env!("CARGO_PKG_VERSION")
             ),
@@ -316,6 +321,19 @@ impl Refusal {
              a root here could vouch for commits it never judged.",
             "Run `git fetch --unshallow` (remove `.git/shallow` if it was written by hand), \
              then `jtac check` again; `jtac check --preview` answers here and writes nothing.",
+        )
+    }
+
+    /// `jtac check <id>` where the checks go into one root.
+    pub fn one_check(id: &str) -> Self {
+        Self::new(
+            format!(
+                "`jtac check {}` names one check, and a root needs them all.",
+                quoted(id, "<id>")
+            ),
+            "A root says every check the policy requires passed on one tree; a run of one of \
+             them leaves nothing a reader could count.",
+            "Run `jtac check`.",
         )
     }
 

@@ -7,9 +7,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use jtac_checks::batch::objects;
 use jtac_checks::diff::git::{GitError, git, merge_base};
 use jtac_core::GitOid;
-use jtac_store::{StoreError, git_objects};
 use serde::{Deserialize, Serialize};
 
 use crate::wire::claude;
@@ -104,7 +104,6 @@ pub fn config(repo: &Path, key: &str) -> Result<Option<String>, RepoError> {
     probe(repo, &["config", "--get", key], 1)
 }
 
-/// The full ref name of the current branch's upstream, when it has one.
 /// The remote a bare `git push` of `short`'s branch goes to, as git picks it: the branch's
 /// push remote, the push default, its upstream remote, else `origin`.
 pub fn push_remote(repo: &Path, short: Option<&str>) -> Result<String, RepoError> {
@@ -121,6 +120,49 @@ pub fn push_remote(repo: &Path, short: Option<&str>) -> Result<String, RepoError
         }
     }
     Ok("origin".to_owned())
+}
+
+/// Whether a push to `remote`, at `url` or at each of its push URLs, goes where it is fetched
+/// from, so that its tracking refs say what the push finds. git fetches from the first URL
+/// alone. A pair that differs in how it connects is one place
+/// (`a_remote_pushed_to_elsewhere_than_it_is_fetched_from_answers_for_nothing`).
+pub fn one_place(repo: &Path, remote: &str, url: Option<&str>) -> Result<bool, RepoError> {
+    let urls = |push: &[&str]| {
+        let args = [&["remote", "get-url"], push, &["--", remote]].concat();
+        probe(repo, &args, 2)
+    };
+    let to = match url {
+        Some(url) => Some(url.to_owned()),
+        None => urls(&["--push", "--all"])?,
+    };
+    let (Some(from), Some(to)) = (urls(&[])?, to) else {
+        return Ok(false);
+    };
+    let from = place(from.lines().next().unwrap_or_default());
+    Ok(to.lines().all(|url| place(url) == from))
+}
+
+/// Whether `a` is `b` or one of its ancestors.
+pub fn is_ancestor(repo: &Path, a: &str, b: &str) -> Result<bool, RepoError> {
+    let args = ["merge-base", "--is-ancestor", a, b];
+    Ok(probe(repo, &args, 1)?.is_some())
+}
+
+/// `host/path` of a URL in any of the ways git spells one.
+fn place(url: &str) -> String {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((_, rest)) => (true, rest),
+        None => (false, url),
+    };
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    let at = rest[..host_end].rfind('@').map_or(0, |i| i + 1);
+    let rest = &rest[at..];
+    let rest = match scheme {
+        true => rest.to_owned(),
+        false => rest.replacen(':', "/", 1),
+    };
+    let rest = rest.trim_end_matches('/');
+    rest.strip_suffix(".git").unwrap_or(rest).to_owned()
 }
 
 pub fn upstream(repo: &Path) -> Result<Option<String>, RepoError> {
@@ -296,13 +338,7 @@ pub enum Held {
 /// of a blob is a file to neither
 /// (`a_file_entry_that_names_no_blob_is_a_file_to_neither_the_gate_nor_the_reader`).
 pub fn held(repo: &Path, ids: &[String]) -> Result<Vec<Held>, RepoError> {
-    let read = git_objects(repo, ids).map_err(|e| match e {
-        StoreError::Git(e) => RepoError::Git(e),
-        other => RepoError::Answer {
-            what: other.to_string(),
-        },
-    })?;
-    Ok(read
+    Ok(objects(repo, ids)?
         .into_iter()
         .map(|object| match object {
             Some(o) if o.kind == "blob" => Held::Blob(o.bytes),
@@ -575,4 +611,30 @@ fn candidate(repo: &Path) -> Result<Option<(String, String)>, RepoError> {
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_spellings_of_one_place_are_one() {
+        let one = "example.com/team/app";
+        for url in [
+            "https://example.com/team/app.git",
+            concat!("https://user:", "word@example.com/team/app/"),
+            "ssh://git@example.com/team/app.git",
+            "git@example.com:team/app.git",
+            "example.com:team/app",
+        ] {
+            assert_eq!(place(url), one, "{url}");
+        }
+        for url in [
+            "https://example.com/fork/app",
+            "https://example.org/team/app",
+        ] {
+            assert_ne!(place(url), one, "{url}");
+        }
+        assert_eq!(place("/srv/app.git"), place("/srv/app"));
+    }
 }

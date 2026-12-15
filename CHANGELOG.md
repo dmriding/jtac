@@ -23,6 +23,17 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   Version 1 and 2 files read as they did; a gate older than 0.2.49 refuses a version 3
   file, so move every gate first. A pass kept before 0.2.49 is not taken: each check runs
   once after the upgrade.
+- (0.2.50) A clone may hold a gate of its own (`DESIGN.md` section 11.11): where no commit
+  holds a policy, `<git common dir>/jtac/policy.toml` is one. The `pre-push` hook then
+  stops a push that carries a secret, or whose change touches the files of a required
+  check that failed or has not run. `jtac check` runs what is left to run on what is on
+  disk, before or after the commit, and `jtac check <id>` runs one check. It needs no key,
+  signs nothing and sends nothing.
+- (0.2.50) `jtac because "<reason>"` says why a change does what a clone's own gate
+  stopped its push on, a test gone or a warning silenced; with `--secret`, that one
+  string is no credential, which a person runs: an agent session is refused, on its
+  marker alone. `jtac ledger` counts the pushes judged, the checks run and the reasons
+  given in that clone.
 
 ### Changed
 
@@ -88,6 +99,9 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   write; before, it said a push would be refused where nothing would refuse it.
 - (0.2.48) `jtac status` and `jtac why` print the last verdict of the work tree they run in;
   linked worktrees shared one.
+- (0.2.50) `JT-SEC-001` knows GitLab, Hugging Face and PyPI tokens. A finding that quotes
+  the line it is of, `JT-SUP-001`'s or `JT-CI-001`'s, no longer quotes one that holds a
+  credential-shaped string.
 
 ## [0.2.37] - 2026-11-19
 
