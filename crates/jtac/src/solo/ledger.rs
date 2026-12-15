@@ -3,6 +3,8 @@
 //! and scores no one, and it is read back for one thing, the reasons.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use super::secrets;
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -203,39 +205,34 @@ impl Solo<'_> {
     }
 
     /// `jtac because`: keep the reason for each finding that has none, on disk or in HEAD, since
-    /// a push is stopped by the one and the next by the other. With `--secret`, for that alone.
+    /// a push is stopped by the one and the next by the other. With `--secret`, for that string
+    /// alone, wherever it is pushed (`a_reason_for_a_secret_is_for_its_string_wherever_it_goes`).
     pub fn because(&self, head: &Head, a: &BecauseArgs) -> Result<Printed, Refusal> {
         let reason = a.reason.trim().to_owned();
         if reason.is_empty() {
             return Err(refuse::no_reason());
         }
-        if let (Some(at), Some(marker)) = (&a.secret, crate::agent::here()) {
-            return Err(refuse::a_persons(at, marker));
-        }
-        let ask = self.ask(&[])?;
         let mut open: Vec<(Asked, String)> = Vec::new();
-        let mut places = BTreeSet::new();
-        let trees = BTreeSet::from([head.tree.hex(), self.on_disk()?.tree.hex()]);
-        for tree in trees {
-            let tree = repo::oid(&self.format, &tree).map_err(super::git)?;
-            let j = self.judge(head, tree, &ask)?;
-            let calls = j.noted.iter().filter(|n| n.reason.is_none());
-            let calls = calls.map(|n| (n.asked.clone(), out::noted(n)));
-            let secrets = (j.secrets.iter()).filter(|s| a.secret.as_ref() == Some(&s.place()));
-            let secrets = secrets.map(|s| (Asked::secret(s), out::found(&s.finding)));
-            let these: Vec<(Asked, String)> = match &a.secret {
-                None => calls.collect(),
-                Some(_) => secrets.collect(),
-            };
-            for (asked, line) in these {
-                if !open.iter().any(|(one, _)| *one == asked) {
-                    open.push((asked, line));
+        if let Some(at) = &a.secret {
+            if let Some(marker) = crate::agent::here() {
+                return Err(refuse::a_persons(at, marker));
+            }
+            let disk = self.on_disk()?.tree;
+            let s = secrets::named(self.repo, head, &disk, at).map_err(super::git)?;
+            let s = s.ok_or_else(|| refuse::no_secret(at))?;
+            open.push((Asked::secret(&s), out::found(&s.finding)));
+        } else {
+            let ask = self.ask(&[])?;
+            let trees = BTreeSet::from([head.tree.hex(), self.on_disk()?.tree.hex()]);
+            for tree in trees {
+                let tree = repo::oid(&self.format, &tree).map_err(super::git)?;
+                let j = self.judge(head, tree, &ask)?;
+                for n in j.noted.iter().filter(|n| n.reason.is_none()) {
+                    if !open.iter().any(|(one, _)| *one == n.asked) {
+                        open.push((n.asked.clone(), out::noted(n)));
+                    }
                 }
             }
-            places.extend(j.secrets.iter().map(super::Secret::place));
-        }
-        if let (Some(at), true) = (&a.secret, open.is_empty()) {
-            return Err(refuse::no_secret(at, &places));
         }
         let branch = self.name(head)?;
         let text = match open.is_empty() {

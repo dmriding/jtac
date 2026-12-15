@@ -88,7 +88,7 @@ fn written(repo: &Path, index: &str) -> Result<(String, Vec<String>), GitError> 
         let at = repo.join(&name);
         let link = entry.get(2..).is_some_and(|e| e.starts_with(GITLINK));
         let sparse = matches!(entry[0], b'S' | b's') && at.symlink_metadata().is_err();
-        if sparse || (link && at.is_dir() && !at.join(".git").exists()) {
+        if sparse || (link && at.is_dir() && !checked_out(&at)?) {
             absent.push(name);
             continue;
         }
@@ -121,6 +121,31 @@ fn written(repo: &Path, index: &str) -> Result<(String, Vec<String>), GitError> 
     }
     let hex = run(&["write-tree", "--missing-ok"], None)?;
     Ok((String::from_utf8_lossy(&hex).trim().to_owned(), absent))
+}
+
+/// Whether the submodule at `at` is checked out, and each one inside it
+/// (`a_check_that_reads_what_is_not_checked_out_is_not_run`).
+fn checked_out(at: &Path) -> Result<bool, GitError> {
+    if !at.join(".git").exists() {
+        return Ok(false);
+    }
+    if !at.join(".gitmodules").exists() {
+        return Ok(true);
+    }
+    let dir = at.join(".git");
+    let env = [
+        ("GIT_DIR", &*dir.to_string_lossy()),
+        ("GIT_WORK_TREE", &*at.to_string_lossy()),
+    ];
+    let entries = git_with(at, &["ls-files", "-s", "-z"], None, &env)?;
+    for entry in (entries.split(|b| *b == 0)).filter(|e| e.starts_with(GITLINK)) {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        let inner = at.join(&*String::from_utf8_lossy(path));
+        if inner.is_dir() && !checked_out(&inner)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// A submodule with edits of its own has no commit to name, so it is given one nothing holds:

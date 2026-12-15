@@ -176,8 +176,8 @@ pub struct BecauseArgs {
     #[arg(value_name = "REASON")]
     pub reason: String,
     /// Say it of this string instead, that it is no credential: a person's to say, in a
-    /// terminal no agent runs in
-    #[arg(long, value_name = "PATH:LINE")]
+    /// terminal no agent runs in. The place is as the push named it
+    #[arg(long, value_name = "COMMIT:PATH:LINE")]
     pub secret: Option<String>,
     /// Print the structure the text is rendered from, as JSON
     #[arg(long)]

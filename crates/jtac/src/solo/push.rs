@@ -67,6 +67,7 @@ impl Solo<'_> {
         let ask = Ask {
             names: vec![short(local), short(r.remote_ref), tip.commit.hex()],
             remote: r.remote.map(str::to_owned),
+            url: r.url.map(str::to_owned),
             old: r
                 .old
                 .filter(|_| matches!(history, History::FastForward | History::Rewinds)),

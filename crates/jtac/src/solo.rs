@@ -99,6 +99,8 @@ struct Ask {
     only: Vec<String>,
     /// The remote it would go to, where it has a name.
     remote: Option<String>,
+    /// The URL it goes to, where the hook was told.
+    url: Option<String>,
     /// What the ref there holds now, when this clone has it.
     old: Option<GitOid>,
     /// What the change goes by there: a reason given under it holds.
@@ -315,7 +317,14 @@ impl<'a> Solo<'a> {
         let mut notes = Vec::new();
         let rows = self.rows(span.tree, tree, &ask.only, &mut notes)?;
         let there = self.there(&span, ask)?;
-        let left = secrets::leaving(self.repo, tip, &tree, &there.not()).map_err(git)?;
+        let mut left = secrets::leaving(self.repo, tip, &tree, &there.not()).map_err(git)?;
+        for s in left.iter_mut().filter(|s| s.again) {
+            if let (Some(back), Some(base)) = (&s.back, &span.commit)
+                && repo::is_ancestor(self.repo, back, base).map_err(git)?
+            {
+                (s.back, s.again) = (Some(base.clone()), false);
+            }
+        }
         let here = repo::head(self.repo).map_err(git)?.commit == tip.commit;
         let integrity = &self.loaded.policy.integrity;
         let changed = changes(self.repo, &span.tree.hex(), &tree.hex()).map_err(git)?;
@@ -392,7 +401,7 @@ impl<'a> Solo<'a> {
         held.extend(ask.old.map(|o| o.hex()));
         let mut remote = ask.remote.clone();
         if let Some(name) = &remote
-            && !repo::one_place(self.repo, name).map_err(git)?
+            && !repo::one_place(self.repo, name, ask.url.as_deref()).map_err(git)?
         {
             remote = None;
         }

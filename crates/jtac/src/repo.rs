@@ -104,7 +104,6 @@ pub fn config(repo: &Path, key: &str) -> Result<Option<String>, RepoError> {
     probe(repo, &["config", "--get", key], 1)
 }
 
-/// The full ref name of the current branch's upstream, when it has one.
 /// The remote a bare `git push` of `short`'s branch goes to, as git picks it: the branch's
 /// push remote, the push default, its upstream remote, else `origin`.
 pub fn push_remote(repo: &Path, short: Option<&str>) -> Result<String, RepoError> {
@@ -123,18 +122,30 @@ pub fn push_remote(repo: &Path, short: Option<&str>) -> Result<String, RepoError
     Ok("origin".to_owned())
 }
 
-/// Whether `remote` is pushed to where it is fetched from, so that its tracking refs say what
-/// a push to it finds. A pair that differs in how it connects is one place.
-pub fn one_place(repo: &Path, remote: &str) -> Result<bool, RepoError> {
+/// Whether a push to `remote`, at `url` or at each of its push URLs, goes where it is fetched
+/// from, so that its tracking refs say what the push finds. git fetches from the first URL
+/// alone. A pair that differs in how it connects is one place
+/// (`a_remote_pushed_to_elsewhere_than_it_is_fetched_from_answers_for_nothing`).
+pub fn one_place(repo: &Path, remote: &str, url: Option<&str>) -> Result<bool, RepoError> {
     let urls = |push: &[&str]| {
-        let args = [&["remote", "get-url", "--all"], push, &["--", remote]].concat();
+        let args = [&["remote", "get-url"], push, &["--", remote]].concat();
         probe(repo, &args, 2)
     };
-    let (Some(from), Some(to)) = (urls(&[])?, urls(&["--push"])?) else {
+    let to = match url {
+        Some(url) => Some(url.to_owned()),
+        None => urls(&["--push", "--all"])?,
+    };
+    let (Some(from), Some(to)) = (urls(&[])?, to) else {
         return Ok(false);
     };
-    let from: Vec<String> = from.lines().map(place).collect();
-    Ok(to.lines().all(|url| from.contains(&place(url))))
+    let from = place(from.lines().next().unwrap_or_default());
+    Ok(to.lines().all(|url| place(url) == from))
+}
+
+/// Whether `a` is `b` or one of its ancestors.
+pub fn is_ancestor(repo: &Path, a: &str, b: &str) -> Result<bool, RepoError> {
+    let args = ["merge-base", "--is-ancestor", a, b];
+    Ok(probe(repo, &args, 1)?.is_some())
 }
 
 /// `host/path` of a URL in any of the ways git spells one.

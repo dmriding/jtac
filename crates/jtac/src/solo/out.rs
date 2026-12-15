@@ -133,8 +133,12 @@ fn secret(s: &Secret, j: &Judged) -> StopOut {
             format!(
                 "Take it out of that commit, since a push sends every one: `git reset --soft \
                  {}` takes the branch back to before it and keeps your work, staged; take the \
-                 line out, `git add` the file, and commit again.",
-                &back[..12]
+                 line out, `git add` the file, and commit again.{}",
+                &back[..12],
+                match s.again {
+                    true => " Then make the merges that came after it again.",
+                    false => "",
+                }
             ),
         ),
         (Some(commit), None) => (
@@ -157,7 +161,7 @@ fn secret(s: &Secret, j: &Judged) -> StopOut {
             "{how} Read it from the environment or a secret store, and replace the credential \
              if it was real. If it is none, a person can say so in a terminal of their own: \
              `jtac because --secret {} \"<reason>\"`.",
-            quoted(&s.place(), "<path>:<line>")
+            quoted(&s.place(), "<commit>:<path>:<line>")
         ),
         output: Vec::new(),
     }
@@ -222,8 +226,10 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
             None => "Run `jtac check`: it runs these and no others.".to_owned(),
             Some((id, paths)) => format!(
                 "Check `{}` reads {paths}, which this work tree does not hold. Bring it with \
-                 `git submodule update --init` or `git sparse-checkout add <dir>`, or list in \
-                 the check's `reads` only what it reads; then run `jtac check`.",
+                 `git submodule update --init --recursive` or `git sparse-checkout add <dir>`. \
+                 If the check does not read it, name what it does read in its `reads` and the \
+                 rest under `[files] unchecked`: a file no list names is every check's. Then \
+                 run `jtac check`.",
                 plain(id)
             ),
         },

@@ -1,6 +1,5 @@
 //! What the clone's own gate refuses to answer, in three parts (DESIGN.md section 12).
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use jtac_checks::git::quoted;
@@ -67,21 +66,19 @@ pub fn a_persons(at: &str, marker: &str) -> Refusal {
         format!(
             "Ask them to run `jtac because --secret {} \"<reason>\"` in a terminal of their own, \
              or take the string out.",
-            quoted(at, "<path>:<line>")
+            quoted(at, "<commit>:<path>:<line>")
         ),
     )
 }
 
-/// `--secret` names no secret that stops a push.
-pub fn no_secret(at: &str, places: &BTreeSet<String>) -> Refusal {
-    let places: Vec<String> = places.iter().map(|p| plain(p)).collect();
+/// `--secret` names no string found there.
+pub fn no_secret(at: &str) -> Refusal {
     Refusal::new(
-        format!("no secret stops a push at `{}`.", plain(at)),
-        "A reason is kept for one string in one file, so it has to name one that was found.",
-        match places.is_empty() {
-            true => "Run `jtac status`: no secret stops a push.".to_owned(),
-            false => format!("Name one of: {}.", places.join(", ")),
-        },
+        format!("no secret was found at `{}`.", plain(at)),
+        "A reason is kept for one string, so it has to name one that was found, in the commit \
+         that adds it: a later commit can put another on the same line.",
+        "Copy the place from what stopped the push: `jtac because --secret \
+         <commit>:<path>:<line> \"<reason>\"`, or `<path>:<line>` for a line not committed.",
     )
 }
 
@@ -212,8 +209,8 @@ mod tests {
             }),
             ledger(path, &std::io::ErrorKind::PermissionDenied.into()),
             no_reason(),
-            no_secret("a.py:1", &BTreeSet::new()),
-            no_secret("a.py:1", &BTreeSet::from(["b.py:2".to_owned()])),
+            no_secret("a.py:1"),
+            no_secret("0123456789ab:a.py:1"),
             a_persons("a.py:1", "CLAUDECODE"),
             not_own("because"),
             no_default(&Unnamed::Head),

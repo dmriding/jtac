@@ -32,6 +32,9 @@ const TABLE: &[(&str, &str)] = &[
         r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b",
     ),
     ("npm token", r"\bnpm_[A-Za-z0-9]{36}\b"),
+    ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}"),
+    ("Hugging Face token", r"\bhf_[A-Za-z0-9]{34,}\b"),
+    ("PyPI token", r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}"),
     (
         PRIVATE_KEY,
         r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----",
@@ -48,19 +51,25 @@ const PRIVATE_KEY: &str = "private key block";
 /// The shapes any made-up value takes.
 const GUESSED: &[&str] = &["credential in URL", "secret assignment"];
 
-const TEST_DIRS: &[&str] = &[
-    "test",
+/// Directories only tests have.
+const ONLY_TESTS: &[&str] = &[
     "tests",
     "__tests__",
-    "spec",
-    "specs",
     "testdata",
     "fixtures",
     "__fixtures__",
     "mocks",
     "__mocks__",
-    "e2e",
-    "cypress",
+];
+
+/// Directories that hold tests where they hold code: `deploy/test/` is a test environment's.
+const TEST_DIRS: &[&str] = &["test", "spec", "specs", "e2e", "cypress"];
+
+/// Extensions of code, whose names say whether it is a test's.
+const CODE: &[&str] = &[
+    "rs", "py", "pyi", "go", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "java", "kt",
+    "kts", "scala", "groovy", "cs", "fs", "rb", "php", "swift", "m", "mm", "c", "h", "cc", "cpp",
+    "hpp", "ex", "exs", "erl", "clj", "dart", "lua",
 ];
 
 /// A matched value starting with one of these is a reference, not a token.
@@ -157,18 +166,27 @@ pub fn made_up(f: &Finding) -> bool {
         && in_tests(&f.path)
 }
 
-/// Wider than `Lang::is_test_path`, which answers for one language's source.
+/// Wider than `Lang::is_test_path`, which answers for one language's source. A file of
+/// settings is a test's only under a directory nothing else has, since a name like
+/// `test/secrets.yml` can be a test environment's.
 fn in_tests(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let (name, dirs) = parts.split_last().unwrap_or((&"", &[]));
     let stem = name.split('.').next().unwrap_or_default();
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let only = dirs.iter().any(|d| ONLY_TESTS.contains(d))
+        || (dirs.windows(2)).any(|w| w == ["src", "test"] || w == ["test", "resources"]);
+    only || (CODE.contains(&ext) && named_for_tests(stem, name, dirs))
+}
+
+fn named_for_tests(stem: &str, name: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| TEST_DIRS.contains(d))
         || stem.starts_with("test_")
         || ["_test", "_spec", "Test", "Tests", "Spec"]
             .iter()
             .any(|end| stem.ends_with(end))
         || [".test.", ".spec."].iter().any(|mid| name.contains(mid))
-        || *name == "conftest.py"
+        || name == "conftest.py"
 }
 
 #[cfg(test)]
@@ -195,10 +213,13 @@ mod tests {
             "src/LoginTest.java",
             "fixtures/users.json",
             "conftest.py",
+            "src/test/resources/app.properties",
+            "tests/.env",
+            "e2e/login.spec.ts",
         ] {
             assert!(at(path, "secret assignment"), "{path}");
             assert!(at(path, "credential in URL"), "{path}");
-            for issued in ["AWS access key id", PRIVATE_KEY, "Stripe key"] {
+            for issued in ["AWS access key id", PRIVATE_KEY, "GitLab token"] {
                 assert!(!at(path, issued), "{path} {issued}");
             }
         }
@@ -207,6 +228,12 @@ mod tests {
             "latest/a.ts",
             "src/contest.rs",
             "deploy/app.yml",
+            "deploy/test/secrets.yml",
+            "deploy/e2e/values.yaml",
+            "specs/prod.yml",
+            "src/JobSpec.yaml",
+            "src/pod_spec.yml",
+            "docker-compose.test.yml",
         ] {
             assert!(!at(path, "secret assignment"), "{path}");
         }
@@ -261,6 +288,17 @@ mod tests {
                 Some("SendGrid key"),
             ),
             (&format!("npm_{}", "a".repeat(36)), Some("npm token")),
+            (&format!("glpat-{}", "a".repeat(20)), Some("GitLab token")),
+            (&format!("glpat-{}", "a".repeat(19)), None),
+            (
+                &format!("hf_{}", "a".repeat(34)),
+                Some("Hugging Face token"),
+            ),
+            (&format!("hf_{}", "a".repeat(10)), None),
+            (
+                &format!("pypi-AgEIcHlwaS5vcmc{}", "a".repeat(50)),
+                Some("PyPI token"),
+            ),
             ("-----BEGIN RSA PRIVATE KEY-----", Some("private key block")),
             (
                 "-----BEGIN OPENSSH PRIVATE KEY-----",
