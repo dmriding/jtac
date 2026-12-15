@@ -18,8 +18,8 @@ pub enum Checked {
     Ran {
         /// The node.
         node: Node,
-        /// What a pass may be kept under; `None` when the tool's version is unknown.
-        key: Option<CacheKey>,
+        /// What a pass is kept under, and what a failure ends; with no tool version nothing is kept.
+        key: CacheKey,
         /// Captured stdout, cut at the cap.
         stdout: Vec<u8>,
         /// Captured stderr, cut at the cap.
@@ -47,14 +47,14 @@ pub fn run_cached(
     now: Ts,
 ) -> Result<Checked, CacheError> {
     let probed = probe(spec, ctx);
-    let key = (!probed.tool_version.is_empty()).then(|| CacheKey {
+    let key = CacheKey {
         files,
         policy,
         id: spec.id.clone(),
         tool_version: probed.tool_version.clone(),
-    });
-    if let Some(key) = &key
-        && let Some(hit) = lookup(cache, key, tree, now)?
+    };
+    if !key.tool_version.is_empty()
+        && let Some(hit) = lookup(cache, &key, tree, now)?
     {
         return Ok(Checked::Hit(hit));
     }
@@ -93,6 +93,13 @@ mod tests {
         }
     }
 
+    fn key_of(c: &Checked) -> &CacheKey {
+        match c {
+            Checked::Ran { key, .. } => key,
+            Checked::Hit(_) => unreachable!(),
+        }
+    }
+
     fn body(c: &Checked) -> &CheckBody {
         match &c.node().body {
             Body::Check(b) => b,
@@ -117,8 +124,8 @@ mod tests {
         assert_eq!(body(&first).outcome, Outcome::Pass);
         let again = run_cached(&known, &ctx, &cache, tree, files, policy, now).unwrap();
         assert!(matches!(again, Checked::Ran { .. }), "nothing kept yet");
-        let Checked::Ran { key: Some(key), .. } = &first else {
-            panic!("a known tool has a key: {first:?}")
+        let Checked::Ran { key, .. } = &first else {
+            panic!("a first run runs: {first:?}")
         };
         assert!(crate::cache::store(&mut cache, key, first.node()).unwrap());
         let second = run_cached(&known, &ctx, &cache, tree, files, policy, now).unwrap();
@@ -127,8 +134,9 @@ mod tests {
         let unknown = spec(&["git", "--version"]);
         for _ in 0..2 {
             let got = run_cached(&unknown, &ctx, &cache, tree, files, policy, now).unwrap();
-            assert!(matches!(got, Checked::Ran { key: None, .. }));
+            assert!(matches!(got, Checked::Ran { .. }));
             assert_eq!(body(&got).tool_version, "");
+            assert!(!crate::cache::store(&mut cache, key_of(&got), got.node()).unwrap());
         }
     }
 }

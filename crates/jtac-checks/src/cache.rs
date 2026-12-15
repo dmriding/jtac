@@ -24,7 +24,8 @@ pub struct CacheKey {
     pub policy: Sha256Digest,
     /// The check id.
     pub id: String,
-    /// What the tool's version probe printed. Never empty here.
+    /// What the tool's version probe printed; empty when it printed nothing, and then no pass is
+    /// kept or taken.
     pub tool_version: String,
 }
 
@@ -47,9 +48,11 @@ impl CacheKey {
             && !body.tool_version.is_empty()
     }
 
-    /// One name per key, usable as a file name.
+    /// One name per check, files and policy, usable as a file name. The tool version is a test
+    /// on the entry, not part of the name, so a failure whose probe printed nothing still ends
+    /// the pass (`a_run_that_did_not_pass_ends_the_kept_pass`).
     pub fn name(&self) -> Result<Sha256Digest, CanonicalError> {
-        canonical_digest(self)
+        canonical_digest(&(&self.files, &self.policy, &self.id))
     }
 }
 
@@ -244,17 +247,20 @@ mod tests {
     fn a_run_that_did_not_pass_ends_the_kept_pass() {
         let pass = check(Outcome::Pass, "1.98.0");
         let rows = [
-            (Outcome::Pass, true),
-            (Outcome::Fail, false),
-            (Outcome::Error, false),
-            (Outcome::Skipped, false),
+            (Outcome::Pass, "1.98.0", true),
+            (Outcome::Fail, "1.98.0", false),
+            (Outcome::Error, "1.98.0", false),
+            (Outcome::Skipped, "1.98.0", false),
+            (Outcome::Fail, "", false),
+            (Outcome::Fail, "2.0.0", false),
         ];
-        for (outcome, stands) in rows {
+        for (outcome, version, stands) in rows {
             let mut cache = MemoryCache::default();
             store(&mut cache, &key(&pass), &pass).unwrap();
-            disprove(&mut cache, &key(&pass), &check(outcome, "1.98.0")).unwrap();
+            let run = check(outcome, version);
+            disprove(&mut cache, &key(&run), &run).unwrap();
             let hit = lookup(&cache, &key(&pass), pass.tree, pass.ts).unwrap();
-            assert_eq!(hit.is_some(), stands, "{outcome:?}");
+            assert_eq!(hit.is_some(), stands, "{outcome:?} {version:?}");
         }
     }
 

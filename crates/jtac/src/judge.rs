@@ -43,7 +43,7 @@ pub struct Judged {
     /// Every captured stream of a fresh run, for the store; a hit's were kept before its
     /// entry was (`write::evidence`).
     pub captures: Vec<Vec<u8>>,
-    /// What each fresh node may be kept under, for the cache.
+    /// What each fresh node is kept under in the cache, or ends there when it did not pass.
     pub keys: Vec<(CacheKey, Node)>,
     /// What the reader should know of how the checks were read.
     pub notes: Vec<String>,
@@ -281,7 +281,7 @@ fn run_checks(
                 stderr,
             } => {
                 out.captures.extend([stdout, stderr]);
-                out.keys.extend(key.map(|k| (k, node.clone())));
+                out.keys.push((key, node.clone()));
                 out.nodes.push(node);
             }
         }
