@@ -332,6 +332,59 @@ fn a_check_that_failed_before_the_change_lets_the_push_go_and_says_so() {
 }
 
 #[test]
+fn the_first_failure_ends_the_run_and_runs_first_the_next_time() {
+    let run = |file: &str| format!("[\"git\", \"grep\", \"-q\", \"good\", \"--\", \"{file}\"]");
+    let policy = format!(
+        "version = 3\n[checks.a]\nrun = {}\nreads = [\"web/**\"]\n\
+         [checks.z]\nrun = {}\nreads = [\"web/**\"]\n",
+        run("web/a.txt"),
+        run("web/z.txt")
+    );
+    let (_origin, repo) = clone_with(&policy);
+    repo.write("web/z.txt", b"bad\n");
+    repo.commit("z");
+    let (code, v) = json(&repo, &["check", "--keep-going"]);
+    let both = |v: &Value| (standing(v, "a").to_owned(), standing(v, "z").to_owned());
+    assert_eq!((code, both(&v)), (1, ("passed".into(), "failed".into())));
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("a");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, both(&v)), (1, ("unproved".into(), "failed".into())));
+    let notes = v["notes"].to_string();
+    assert!(notes.contains("`z` failed, so `a` did not run"), "{notes}");
+    let (_, v) = json(&repo, &["check", "z", "a"]);
+    let notes = v["notes"].to_string();
+    assert!(notes.contains("`jtac check z a --keep-going`"), "{notes}");
+    let (_, v) = json(&repo, &["check", "--keep-going"]);
+    assert_eq!(both(&v), ("failed".into(), "failed".into()));
+}
+
+#[test]
+fn a_failure_that_was_there_before_the_change_does_not_end_the_run() {
+    let policy = "version = 3\n\
+        [checks.web]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n\
+        [checks.zweb]\nrun = [\"git\", \"grep\", \"-q\", \"mine\", \"--\", \"web/b.txt\"]\nreads = [\"web/**\"]\n";
+    let (_origin, repo) = clone_with(policy);
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("bad on main");
+    repo.git(&[
+        "push",
+        "-q",
+        "--no-verify",
+        "origin",
+        "HEAD:refs/heads/main",
+    ]);
+    repo.git(&["switch", "-q", "--detach", "origin/main"]);
+    assert_eq!(jtac(&repo, &["check", "web"]).code, 1);
+    repo.git(&["switch", "-q", "feature"]);
+    repo.write("web/b.txt", b"mine\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    let got = (code, standing(&v, "web"), standing(&v, "zweb"));
+    assert_eq!(got, (0, "failed_before", "passed"));
+}
+
+#[test]
 fn a_check_this_machine_cannot_run_is_never_called_passed_and_stops_nothing() {
     let policy = "version = 3\n\
         [checks.e2e]\nci = { workflow = \".github/workflows/ci.yml\" }\n\

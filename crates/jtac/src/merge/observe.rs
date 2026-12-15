@@ -232,6 +232,7 @@ mod tests {
             checks: Vec::new(),
             preview: false,
             fresh: false,
+            keep_going: false,
             base: Some("old\nnegotiation: forged".into()),
             from: Some("abc".into()),
             results: Some("runs.json".into()),

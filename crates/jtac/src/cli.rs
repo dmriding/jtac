@@ -149,6 +149,10 @@ pub struct CheckArgs {
     /// Run every check, whatever an earlier run passed
     #[arg(long, conflicts_with = "from")]
     pub fresh: bool,
+    /// Under a clone's own policy: run every check due, where by default the first to fail
+    /// ends the run
+    #[arg(long, conflicts_with = "from")]
+    pub keep_going: bool,
     /// Diff from the merge base of REV and HEAD instead of the nearest covered ancestor,
     /// the upstream, or the default branch
     #[arg(long, value_name = "REV")]
@@ -379,6 +383,7 @@ mod tests {
             checks: Vec::new(),
             preview: false,
             fresh: false,
+            keep_going: false,
             base: Some("def".into()),
             from: Some("abc".into()),
             results: results.map(Into::into),
@@ -442,6 +447,7 @@ mod tests {
                 checks: Vec::new(),
                 preview: true,
                 fresh: false,
+                keep_going: false,
                 base: Some("main".into()),
                 from: None,
                 results: None,

@@ -37,19 +37,8 @@ impl Solo<'_> {
         let span = self.span(head)?;
         let here = self.on_disk()?;
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
-        let mut missing = BTreeMap::new();
-        let mut ran = Vec::new();
         let mut notes = Vec::new();
-        for row in &rows {
-            let (Some(spec), true) = (&row.spec, due(row, a)) else {
-                continue;
-            };
-            let away = self.missing(&spec.id, &here)?;
-            match away.is_empty() {
-                true => ran.extend(self.prove(spec, &mut notes)?),
-                false => drop(missing.insert(spec.id.clone(), some(&away))),
-            }
-        }
+        let (ran, missing) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
         let disk = self.on_disk()?.tree;
         let ask = self.ask(&a.checks)?;
         let mut j = self.judge(head, disk, &ask)?;
@@ -82,6 +71,62 @@ impl Solo<'_> {
             shown.notes.extend(kept.err().map(|e| e.what));
         }
         Ok(Printed::verdict(out::render(&shown, a.json)?, shown.pass))
+    }
+
+    /// Run the checks due, in `rank` order. The first failure that is this change's ends the
+    /// run unless `--keep-going`: a push it stops is told so in the time of that one check.
+    fn run_due(
+        &self,
+        a: &CheckArgs,
+        rows: &[Row],
+        base: GitOid,
+        here: &OnDisk,
+        notes: &mut Vec<String>,
+    ) -> Result<(Vec<Run>, BTreeMap<String, String>), Refusal> {
+        let last = self.last_runs().unwrap_or_default();
+        let mut specs: Vec<&Spec> = (rows.iter().filter(|row| due(row, a)))
+            .filter_map(|row| row.spec.as_ref())
+            .collect();
+        specs.sort_by_key(|spec| rank(&spec.id, &last));
+        let (mut ran, mut missing, mut left) = (Vec::new(), BTreeMap::new(), Vec::new());
+        let mut ended = None;
+        for spec in specs {
+            if ended.is_some() {
+                left.push(spec.id.clone());
+                continue;
+            }
+            let away = self.missing(&spec.id, here)?;
+            if !away.is_empty() {
+                missing.insert(spec.id.clone(), some(&away));
+                continue;
+            }
+            let Some(one) = self.prove(spec, notes)? else {
+                continue;
+            };
+            let failed = matches!(one.outcome, Outcome::Fail | Outcome::Error);
+            ran.push(one);
+            if failed && !a.keep_going && !self.theirs(base, here.tree, &spec.id)? {
+                ended = Some(crate::output::plain(&spec.id));
+            }
+        }
+        if let (Some(id), false) = (ended, left.is_empty()) {
+            let again = (a.checks.iter()).fold("jtac check".to_owned(), |s, c| {
+                s + " " + &crate::output::plain(c)
+            });
+            notes.push(format!(
+                "`{id}` failed, so {} did not run. Fix it and run `{again}` again, or run \
+                 `{again} --keep-going` to see them all now",
+                some(&left)
+            ));
+        }
+        Ok((ran, missing))
+    }
+
+    /// Whether a failure of check `id` is another change's: this one leaves what it reads as
+    /// it was, or it failed on that too.
+    fn theirs(&self, base: GitOid, tree: GitOid, id: &str) -> Result<bool, Refusal> {
+        let rows = self.rows(base, tree, &[id.to_owned()], &mut Vec::new())?;
+        Ok((rows.iter()).any(|r| r.same || r.check.standing == Standing::FailedBefore))
     }
 
     /// Whether a push of HEAD would go, with nothing run.
@@ -191,6 +236,15 @@ fn due(row: &Row, a: &CheckArgs) -> bool {
     }
 }
 
+/// Where check `id` comes in a run: one whose last run failed first, since that is what is
+/// being fixed, then the quickest, then those never timed.
+fn rank(id: &str, last: &BTreeMap<String, Run>) -> (bool, u64) {
+    match last.get(id) {
+        Some(r) => (!matches!(r.outcome, Outcome::Fail | Outcome::Error), r.ms),
+        None => (true, u64::MAX),
+    }
+}
+
 fn some(paths: &[String]) -> String {
     let shown: Vec<String> = (paths.iter().take(NAMED))
         .map(|p| format!("`{}`", crate::output::plain(p)))
@@ -198,5 +252,33 @@ fn some(paths: &[String]) -> String {
     match paths.len().saturating_sub(NAMED) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_check_that_failed_last_runs_first_then_the_quickest_then_the_untimed() {
+        let run = |id: &str, outcome, ms| {
+            (
+                id.to_owned(),
+                Run {
+                    id: id.to_owned(),
+                    outcome,
+                    ms,
+                },
+            )
+        };
+        let last = BTreeMap::from([
+            run("lint", Outcome::Pass, 36_000),
+            run("format", Outcome::Pass, 2_000),
+            run("unit", Outcome::Fail, 247_000),
+            run("build", Outcome::Error, 40_000),
+        ]);
+        let mut ids = ["build", "format", "lint", "new", "older", "unit"];
+        ids.sort_by_key(|id| rank(id, &last));
+        assert_eq!(ids, ["build", "unit", "format", "lint", "new", "older"]);
     }
 }
