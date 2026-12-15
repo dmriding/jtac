@@ -149,8 +149,8 @@ pub struct CheckArgs {
     /// Run every check, whatever an earlier run passed
     #[arg(long, conflicts_with = "from")]
     pub fresh: bool,
-    /// Under a clone's own policy: run every check due, where by default the first to fail
-    /// ends the run
+    /// Under a clone's own policy: run every check due, where by default the first failure
+    /// that would stop the push ends the run
     #[arg(long, conflicts_with = "from")]
     pub keep_going: bool,
     /// Diff from the merge base of REV and HEAD instead of the nearest covered ancestor,

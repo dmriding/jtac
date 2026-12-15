@@ -40,7 +40,7 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   only once `git hook list` names it. `git status` shows none of it;
   `jtac init --solo --remove` takes the hook out.
 - (0.2.52) Under a clone's own gate, `jtac check` runs first the checks whose last run
-  failed, then the quickest, and stops at the first failure that is the change's, naming
+  failed, then the quickest, and ends at the first failure that would stop the push, naming
   what did not run; `--keep-going` runs them all (`DESIGN.md` section 11.11).
 
 ### Changed

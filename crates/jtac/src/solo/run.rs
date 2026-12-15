@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use jtac_checks::{Files, Proof, ProofKey, Spec, absent, files, run};
 use jtac_core::{GitOid, Outcome};
-use jtac_gate::solo::Standing;
+use jtac_gate::solo::{Check, Standing, stops};
 use jtac_store::OnDisk;
 
 use super::ledger::{Run, What};
@@ -18,6 +18,9 @@ use crate::repo::{self, Head};
 
 /// How many paths a note names before it counts the rest.
 const NAMED: usize = 5;
+
+/// The checks not run for what this work tree does not hold, with what they read.
+type Missing = BTreeMap<String, String>;
 
 impl Solo<'_> {
     /// Run what the change still needs, then say whether a push of it would go.
@@ -38,8 +41,7 @@ impl Solo<'_> {
         let here = self.on_disk()?;
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
         let mut notes = Vec::new();
-        let (ran, missing) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
-        let disk = self.on_disk()?.tree;
+        let (ran, missing, disk) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
         let ask = self.ask(&a.checks)?;
         let mut j = self.judge(head, disk, &ask)?;
         let commit = head.commit.hex();
@@ -73,8 +75,9 @@ impl Solo<'_> {
         Ok(Printed::verdict(out::render(&shown, a.json)?, shown.pass))
     }
 
-    /// Run the checks due, in `rank` order. The first failure that is this change's ends the
-    /// run unless `--keep-going`: a push it stops is told so in the time of that one check.
+    /// Run the checks due, in `rank` order, and give the tree the verdict judges. The first
+    /// failure that stops the push ends the run unless `--keep-going`: a push it stops is told
+    /// so in the time of that one check.
     fn run_due(
         &self,
         a: &CheckArgs,
@@ -82,7 +85,7 @@ impl Solo<'_> {
         base: GitOid,
         here: &OnDisk,
         notes: &mut Vec<String>,
-    ) -> Result<(Vec<Run>, BTreeMap<String, String>), Refusal> {
+    ) -> Result<(Vec<Run>, Missing, GitOid), Refusal> {
         let last = self.last_runs().unwrap_or_default();
         let mut specs: Vec<&Spec> = (rows.iter().filter(|row| due(row, a)))
             .filter_map(|row| row.spec.as_ref())
@@ -105,28 +108,40 @@ impl Solo<'_> {
             };
             let failed = matches!(one.outcome, Outcome::Fail | Outcome::Error);
             ran.push(one);
-            if failed && !a.keep_going && !self.theirs(base, here.tree, &spec.id)? {
-                ended = Some(crate::output::plain(&spec.id));
+            if failed && !a.keep_going {
+                let tree = self.on_disk()?.tree;
+                if self.ends(a, base, tree, &spec.id)? {
+                    ended = Some((crate::output::plain(&spec.id), tree));
+                }
             }
         }
-        if let (Some(id), false) = (ended, left.is_empty()) {
-            let again = (a.checks.iter()).fold("jtac check".to_owned(), |s, c| {
+        let Some((id, tree)) = ended else {
+            return Ok((ran, missing, self.on_disk()?.tree));
+        };
+        if !left.is_empty() {
+            let mut again = (a.checks.iter()).fold("jtac check".to_owned(), |s, c| {
                 s + " " + &crate::output::plain(c)
             });
+            again.push_str(if a.fresh { " --fresh" } else { "" });
             notes.push(format!(
                 "`{id}` failed, so {} did not run. Fix it and run `{again}` again, or run \
                  `{again} --keep-going` to see them all now",
                 some(&left)
             ));
         }
-        Ok((ran, missing))
+        Ok((ran, missing, tree))
     }
 
-    /// Whether a failure of check `id` is another change's: this one leaves what it reads as
-    /// it was, or it failed on that too.
-    fn theirs(&self, base: GitOid, tree: GitOid, id: &str) -> Result<bool, Refusal> {
+    /// Whether check `id`, as the verdict judges it on `tree`, stops a push by itself: only
+    /// that failure may end the run, so each check the run skips stands behind a stop. The
+    /// verdict counts a check nobody named that reads nothing changed as untouched.
+    fn ends(&self, a: &CheckArgs, base: GitOid, tree: GitOid, id: &str) -> Result<bool, Refusal> {
         let rows = self.rows(base, tree, &[id.to_owned()], &mut Vec::new())?;
-        Ok((rows.iter()).any(|r| r.same || r.check.standing == Standing::FailedBefore))
+        let judged: Vec<Check> = (rows.into_iter())
+            .filter(|r| !r.same || !a.checks.is_empty())
+            .map(|r| r.check)
+            .collect();
+        Ok(!stops(0, &judged, 0).is_empty())
     }
 
     /// Whether a push of HEAD would go, with nothing run.

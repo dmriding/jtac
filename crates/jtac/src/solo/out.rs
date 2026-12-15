@@ -223,6 +223,11 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
               so CI has nothing left to find."
             .to_owned(),
         how: match ids.iter().find_map(|id| Some((id, j.missing.get(id)?))) {
+            None if j.stops.iter().any(|s| matches!(s, Stop::Failed(_))) => {
+                "Fix what failed above, then run `jtac check`: a failure ends the run before \
+                 these."
+                    .to_owned()
+            }
             None => "Run `jtac check`: it runs these and no others.".to_owned(),
             Some((id, paths)) => format!(
                 "Check `{}` reads {paths}, which this work tree does not hold. Bring it with \
