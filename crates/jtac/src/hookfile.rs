@@ -15,6 +15,13 @@ use crate::refuse::Refusal;
 /// Line 2 of every hook file jtac writes.
 pub const MARKER: &str = "# jtac-hook v1";
 
+/// The first git that runs a hook named in its config, and runs it before the hooks
+/// directory's, so another tool that owns that directory keeps it.
+pub const CONFIG_HOOKS: (u32, u32) = (2, 54);
+
+/// The name jtac's hook has in git config: `hook.jtac.command` and `hook.jtac.event`.
+pub const CONFIG_NAME: &str = "jtac";
+
 /// What is at the hook's path now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
@@ -70,12 +77,21 @@ fn chain_lines(exe: &str) -> String {
     )
 }
 
-/// The whole file for `exe`. A quote in the path would end the shell string early.
-pub fn script(exe: &str) -> Result<String, Refusal> {
-    if exe.contains('\'') {
-        return Err(Refusal::init_hook_path(exe));
+/// `exe` as both hooks put it, in single quotes, which a quote in the path would end early
+/// (`a_quote_in_the_path_is_refused_for_the_file_and_the_config_entry`).
+fn quotable(exe: &str) -> Result<&str, Refusal> {
+    match exe.contains('\'') {
+        true => Err(Refusal::init_hook_path(exe)),
+        false => Ok(exe),
     }
-    Ok(format!("#!/bin/sh\n{MARKER}\n{}\n", exec_line(exe)))
+}
+
+/// The whole file for `exe`.
+pub fn script(exe: &str) -> Result<String, Refusal> {
+    Ok(format!(
+        "#!/bin/sh\n{MARKER}\n{}\n",
+        exec_line(quotable(exe)?)
+    ))
 }
 
 /// Keep, write, rewrite, or chmod; `None` when the file is not one jtac wrote, unless `keep`
@@ -107,6 +123,58 @@ pub fn judge(found: &Found, want: &str, keep: bool) -> Option<Install> {
     }
 }
 
+/// What `hook.jtac.command` runs: git hands it the hook's arguments and stdin.
+pub fn command(exe: &str) -> Result<String, Refusal> {
+    Ok(format!("'{}' hook pre-push", quotable(exe)?))
+}
+
+/// `major.minor` of `git version`'s line, as Linux, macOS and Windows builds spell it.
+pub fn version(line: &str) -> (u32, u32) {
+    let number = line.split_whitespace().nth(2).unwrap_or_default();
+    let mut parts = number.split('.').map(|p| p.parse().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+/// Whether the git here runs hooks named in config.
+pub fn config_hooks(repo: &Path) -> Result<bool, Refusal> {
+    let out = git(repo, &["version"]).map_err(|e| Refusal::repository(&e.into()))?;
+    Ok(version(&String::from_utf8_lossy(&out)) >= CONFIG_HOOKS)
+}
+
+/// Whether git runs a hook named `jtac` at a push. `git hook list` prints the bare name only
+/// for one it will run, so config that disables it or resets its events is git's to judge,
+/// not read here by hand (`setup_says_set_up_only_where_git_runs_the_hook`).
+pub fn listed(repo: &Path) -> Result<bool, Refusal> {
+    let args = ["hook", "list", "-z", "pre-push"];
+    let out = crate::repo::probe(repo, &args, 1).map_err(|e| Refusal::repository(&e))?;
+    Ok(out.is_some_and(|o| o.split('\0').any(|name| name == CONFIG_NAME)))
+}
+
+/// Every `hook.jtac.command` value, in the clone's own config or in all of git's, in the
+/// order git reads them: the last is the one it runs.
+pub fn commands(repo: &Path, local: bool) -> Result<Vec<String>, Refusal> {
+    let key = format!("hook.{CONFIG_NAME}.command");
+    let mut args = vec!["config", "-z", "--get-all", &key];
+    if local {
+        args.insert(1, "--local");
+    }
+    let Some(out) = crate::repo::probe(repo, &args, 1).map_err(|e| Refusal::repository(&e))? else {
+        return Ok(Vec::new());
+    };
+    let values = out.strip_suffix('\0').unwrap_or(&out);
+    Ok(values.split('\0').map(str::to_owned).collect())
+}
+
+/// Whether `command` is one [`command`] wrote.
+pub fn runs_jtac(command: &str) -> bool {
+    command.starts_with('\'') && command.ends_with("' hook pre-push")
+}
+
+/// Whether `command` is someone's own hook: an empty one runs nothing and is nobody's.
+pub fn foreign(command: &str) -> bool {
+    !command.is_empty() && !runs_jtac(command)
+}
+
 /// Whether a hook file is the three lines jtac writes.
 fn ours(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -130,8 +198,15 @@ pub enum Met {
     Nothing,
 }
 
-/// Which hook git runs for a push from `repo`.
+/// Which hook git runs for a push from `repo`: jtac's entry in config first, where git lists
+/// it and the command it takes for it is jtac's.
 pub fn met(repo: &Path) -> Result<Met, Refusal> {
+    if config_hooks(repo)?
+        && listed(repo)?
+        && commands(repo, false)?.last().is_some_and(|c| runs_jtac(c))
+    {
+        return Ok(Met::Jtac);
+    }
     let dir = dir(repo)?;
     if !dir.is_dir() {
         return Ok(Met::Nothing);
@@ -253,8 +328,8 @@ impl Refusal {
             format!("the jtac binary's path `{exe}` holds a single quote or is not UTF-8."),
             "The hook runs jtac by absolute path inside single quotes, so git runs this binary \
              and no other; a quote would end the string and run the rest as shell.",
-            "Move the jtac binary to a directory whose path has no quote, then run `jtac \
-             init` from there.",
+            "Move the jtac binary to a directory whose path has no quote, then run the same \
+             `jtac init` again from there.",
         )
     }
 }
@@ -262,6 +337,21 @@ impl Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_versions_are_read_as_every_platform_spells_them() {
+        for (line, want) in [
+            ("git version 2.54.0", (2, 54)),
+            ("git version 2.53.1\n", (2, 53)),
+            ("git version 2.39.3 (Apple Git-145)", (2, 39)),
+            ("git version 2.45.1.windows.1", (2, 45)),
+            ("git version 3.0.0", (3, 0)),
+            ("not git", (0, 0)),
+        ] {
+            assert_eq!(version(line), want, "{line}");
+        }
+        assert!(version("git version 3.0.0") >= CONFIG_HOOKS);
+    }
 
     const EXE: &str = "/workspace/bin/jtac";
 
@@ -273,6 +363,18 @@ mod tests {
         );
         let r = script("/workspace/it's/jtac").unwrap_err();
         assert!(r.what.contains("single quote"), "{r:?}");
+    }
+
+    #[test]
+    fn a_quote_in_the_path_is_refused_for_the_file_and_the_config_entry() {
+        assert!(runs_jtac(&command(EXE).unwrap()));
+        assert!(!runs_jtac("make lint"));
+        for made in [
+            script("/workspace/it's/jtac"),
+            command("/workspace/it's/jtac"),
+        ] {
+            assert!(made.unwrap_err().what.contains("single quote"));
+        }
     }
 
     #[test]

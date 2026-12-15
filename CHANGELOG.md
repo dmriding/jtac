@@ -34,6 +34,11 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   string is no credential, which a person runs: an agent session is refused, on its
   marker alone. `jtac ledger` counts the pushes judged, the checks run and the reasons
   given in that clone.
+- (0.2.51) `jtac init --solo` sets up a clone's own gate (`DESIGN.md` section 11.11):
+  the policy from what detection finds, and the hook in the clone's config, git 2.54 or
+  later, where a tool that owns `core.hooksPath` keeps its own hook; setup says it is in
+  only once `git hook list` names it. `git status` shows none of it;
+  `jtac init --solo --remove` takes the hook out.
 
 ### Changed
 

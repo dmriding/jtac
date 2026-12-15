@@ -8,6 +8,7 @@ mod push;
 mod refuse;
 mod run;
 mod secrets;
+pub mod setup;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -144,6 +145,21 @@ pub fn own(
     }
 }
 
+/// Whether `head`'s tree holds the team's policy.
+fn holds(repo: &Path, head: &Head) -> Result<bool, Refusal> {
+    let entry = repo::entry_at(repo, &head.tree.hex(), POLICY_PATH).map_err(git)?;
+    Ok(entry != Entry::None)
+}
+
+/// Whether origin's default branch holds the team's policy.
+fn default_holds(repo: &Path) -> Result<bool, Refusal> {
+    let format = repo::format(repo).map_err(git)?;
+    match repo::default_tip(repo, &format).map_err(git)? {
+        Some((head, _)) => holds(repo, &head),
+        None => Ok(false),
+    }
+}
+
 fn now() -> Result<Ts, Refusal> {
     Ts::from_timestamp(jiff::Timestamp::now()).map_err(Refusal::internal)
 }
@@ -158,12 +174,8 @@ impl<'a> Solo<'a> {
         store: &'a Store,
         heads: &[&Head],
     ) -> Result<Option<Self>, Refusal> {
-        let held = |head: &Head| {
-            let entry = repo::entry_at(repo, &head.tree.hex(), POLICY_PATH).map_err(git)?;
-            Ok::<_, Refusal>(entry != Entry::None)
-        };
         for head in heads {
-            if held(head)? {
+            if holds(repo, head)? {
                 return Ok(None);
             }
         }
@@ -173,13 +185,10 @@ impl<'a> Solo<'a> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(refuse::unreadable(&path, &e)),
         };
-        let format = repo::format(repo).map_err(git)?;
-        let default = repo::default_tip(repo, &format).map_err(git)?;
-        if let Some((head, _)) = default
-            && held(&head)?
-        {
+        if default_holds(repo)? {
             return Ok(None);
         }
+        let format = repo::format(repo).map_err(git)?;
         if let Some(path) = repo::grafted(repo).map_err(git)? {
             return Err(Refusal::grafted(&path));
         }

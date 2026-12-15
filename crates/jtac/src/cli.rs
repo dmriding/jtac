@@ -105,6 +105,16 @@ pub struct InitArgs {
         conflicts_with_all = ["dry_run", "remote", "keep_hook", "agent", "ci", "read", "json"]
     )]
     pub print_policy: bool,
+    /// Give this clone a gate of its own, where no commit holds a policy: nothing of it is
+    /// committed, pushed or shown by `git status`
+    #[arg(
+        long,
+        conflicts_with_all = ["remote", "keep_hook", "agent", "ci", "read", "print_policy"]
+    )]
+    pub solo: bool,
+    /// With `--solo`: take jtac's hook out of this clone; the policy and the ledger stay
+    #[arg(long, requires = "solo")]
+    pub remove: bool,
 }
 
 /// The hooks git can call. Stdout is the protocol wire; diagnostics go to stderr.
@@ -467,6 +477,8 @@ mod tests {
                 read: Vec::new(),
                 json: false,
                 print_policy: false,
+                solo: false,
+                remove: false,
             }))
         );
         let cli = Cli::try_parse_from(["jtac", "hook", "pre-tool", "claude-code"]).unwrap();
