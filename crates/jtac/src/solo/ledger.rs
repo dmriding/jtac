@@ -1,6 +1,6 @@
 //! The clone's record (DESIGN.md section 11.11), `<git common dir>/jtac/ledger.jsonl`: one
 //! line for each push judged, each run of checks and each reason given. It says what happened
-//! and scores no one, and it is read back for one thing, the reasons.
+//! and scores no one, and it is read back for the reasons and the order checks run in.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -181,6 +181,17 @@ impl Solo<'_> {
         };
         let lines = text.lines().filter(|l| !l.trim().is_empty());
         Ok((lines.filter_map(read).collect(), unread))
+    }
+
+    /// Each check's last run on record.
+    pub fn last_runs(&self) -> Result<BTreeMap<String, Run>, Refusal> {
+        let mut last = BTreeMap::new();
+        for e in self.recorded()?.0 {
+            if let What::Check { ran, .. } = e.what {
+                last.extend(ran.into_iter().map(|r| (r.id.clone(), r)));
+            }
+        }
+        Ok(last)
     }
 
     /// Every reason that still holds.
