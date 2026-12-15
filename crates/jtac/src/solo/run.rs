@@ -110,7 +110,7 @@ impl Solo<'_> {
             ran.push(one);
             if failed && !a.keep_going {
                 let tree = self.on_disk()?.tree;
-                if self.ends(a, base, tree, &spec.id)? {
+                if self.ends(base, tree, &spec.id)? {
                     ended = Some((crate::output::plain(&spec.id), tree));
                 }
             }
@@ -132,13 +132,13 @@ impl Solo<'_> {
         Ok((ran, missing, tree))
     }
 
-    /// Whether check `id`, as the verdict judges it on `tree`, stops a push by itself: only
-    /// that failure may end the run, so each check the run skips stands behind a stop. The
-    /// verdict counts a check nobody named that reads nothing changed as untouched.
-    fn ends(&self, a: &CheckArgs, base: GitOid, tree: GitOid, id: &str) -> Result<bool, Refusal> {
+    /// Whether check `id` stops a push of `tree` by itself, as the push judges it: only that
+    /// failure may end the run, so each check the run skips stands behind a stop. A push names
+    /// no check, so one that reads nothing changed is untouched, whatever this run named.
+    fn ends(&self, base: GitOid, tree: GitOid, id: &str) -> Result<bool, Refusal> {
         let rows = self.rows(base, tree, &[id.to_owned()], &mut Vec::new())?;
         let judged: Vec<Check> = (rows.into_iter())
-            .filter(|r| !r.same || !a.checks.is_empty())
+            .filter(|r| !r.same)
             .map(|r| r.check)
             .collect();
         Ok(!stops(0, &judged, 0).is_empty())

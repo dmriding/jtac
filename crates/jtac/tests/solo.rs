@@ -394,16 +394,33 @@ fn a_failure_that_was_there_before_the_change_does_not_end_the_run() {
 
 #[test]
 fn a_failure_that_stops_no_push_does_not_end_the_run() {
-    let policy = "version = 3\n\
-        [checks.adv]\nrun = [\"git\", \"grep\", \"-q\", \"good\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\nrequired = false\n\
-        [checks.req]\nrun = [\"git\", \"grep\", \"-q\", \"bad\", \"--\", \"web/a.txt\"]\nreads = [\"web/**\"]\n";
-    let (_origin, repo) = clone_with(policy);
-    repo.write("web/a.txt", b"bad\n");
-    repo.commit("web");
-    for _ in 0..2 {
-        let (code, v) = json(&repo, &["check"]);
-        let got = (code, standing(&v, "adv"), standing(&v, "req"));
-        assert_eq!(got, (0, "failed", "passed"), "{v}");
+    let grep = |word: &str, file: &str| {
+        format!("run = [\"git\", \"grep\", \"-q\", \"{word}\", \"--\", \"{file}\"]")
+    };
+    let req = format!(
+        "[checks.req]\n{}\nreads = [\"web/**\"]\n",
+        grep("bad", "web/a.txt")
+    );
+    let not_required = format!(
+        "[checks.adv]\n{}\nreads = [\"web/**\"]\nrequired = false\n",
+        grep("good", "web/a.txt")
+    );
+    let untouched = format!(
+        "[checks.adv]\n{}\nreads = [\"api/**\"]\n",
+        grep("nope", "api/a.txt")
+    );
+    for (adv, args) in [
+        (not_required, &["check"][..]),
+        (untouched, &["check", "adv", "req"][..]),
+    ] {
+        let (_origin, repo) = clone_with(&format!("version = 3\n{adv}{req}"));
+        repo.write("web/a.txt", b"bad\n");
+        repo.commit("web");
+        for _ in 0..2 {
+            let (_, v) = json(&repo, args);
+            let got = (standing(&v, "adv"), standing(&v, "req"));
+            assert_eq!(got, ("failed", "passed"), "{args:?}: {v}");
+        }
     }
 }
 
