@@ -43,7 +43,8 @@ pub struct Judged {
     /// Every captured stream of a fresh run, for the store; a hit's were kept before its
     /// entry was (`write::evidence`).
     pub captures: Vec<Vec<u8>>,
-    /// What each fresh node is kept under in the cache, or ends there when it did not pass.
+    /// What each fresh node is kept under in the cache; one that did not pass ends the pass kept
+    /// there.
     pub keys: Vec<(CacheKey, Node)>,
     /// What the reader should know of how the checks were read.
     pub notes: Vec<String>,
