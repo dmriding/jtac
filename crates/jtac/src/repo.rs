@@ -272,6 +272,14 @@ pub fn entry_at(repo: &Path, treeish: &str, path: &str) -> Result<Entry, RepoErr
     })
 }
 
+/// Every file of `tree`, as `git ls-tree -r -z` lists it, from whatever directory.
+pub fn listing(repo: &Path, tree: &GitOid) -> Result<Vec<u8>, RepoError> {
+    Ok(git(
+        repo,
+        &["ls-tree", "-r", "-z", "--full-tree", &tree.hex()],
+    )?)
+}
+
 /// What a file entry's id names in this clone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {

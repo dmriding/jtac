@@ -46,8 +46,8 @@ pub fn parse(values: &[String]) -> Result<Vec<Read>, Refusal> {
     Ok(reads)
 }
 
-/// `policy` with each read as a required `ci` check, which makes it version 2; with none,
-/// unchanged. A read the policy's own rules refuse is refused here in their words.
+/// `policy` with each read as a required `ci` check, which makes it version 2 at least; with
+/// none, unchanged. A read the policy's own rules refuse is refused here in their words.
 pub fn apply(policy: Policy, reads: &[Read]) -> Result<Policy, Refusal> {
     put(policy, reads).map_err(|e| Refusal::init_read(&e))
 }
@@ -56,7 +56,7 @@ fn put(mut policy: Policy, reads: &[Read]) -> Result<Policy, PolicyError> {
     if reads.is_empty() {
         return Ok(policy);
     }
-    policy.version = 2;
+    policy.version = policy.version.max(2);
     for read in reads {
         let check = Check {
             source: Source::Ci(read.pin.clone()),
@@ -149,8 +149,8 @@ impl Refusal {
             "init never rewrites a policy someone wrote: the file is the gate, and a change \
              to it is the operator's to make and a reviewer's to see.",
             format!(
-                "Set `version = 2` in {POLICY_PATH}, replace each check below with these \
-                 lines, then run `jtac init --ci github` again:\n{lines}"
+                "In {POLICY_PATH}, set `version = 2` if it is lower and replace each check \
+                 below with these lines, then run `jtac init --ci github` again:\n{lines}"
             ),
         )
     }
@@ -227,6 +227,19 @@ mod tests {
             let r = apply(base.clone(), std::slice::from_ref(&bad)).unwrap_err();
             assert!(r.what.contains(want), "{bad:?}: {r:?}");
         }
+    }
+
+    #[test]
+    fn a_read_never_lowers_the_version_of_a_kept_policy() {
+        let reads = [read("e2e", ".github/workflows/ci.yml", None)];
+        let web = "[checks.web]\nrun = [\"t\"]\nreads = [\"web/**\"]\n";
+        let text = format!("version = 3\n{web}{}", lines(&reads[0]));
+        let kept = jtac_policy::parse(&text).unwrap();
+        held(&kept, &reads).unwrap();
+        assert_eq!(apply(kept, &reads).unwrap().version, 3);
+        let without = jtac_policy::parse(&format!("version = 3\n{web}")).unwrap();
+        let r = held(&without, &reads).unwrap_err();
+        assert!(r.how.contains("set `version = 2` if it is lower"), "{r:?}");
     }
 
     #[test]

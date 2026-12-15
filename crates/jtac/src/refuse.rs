@@ -784,7 +784,7 @@ mod tests {
 
     #[test]
     fn every_refusal_has_three_non_empty_parts_and_names_the_next_command() {
-        let parse = jtac_policy::parse("version = 3\n").unwrap_err();
+        let parse = jtac_policy::parse("version = 99\n").unwrap_err();
         let spawn = RepoError::Git(GitError::Spawn {
             argv: vec!["git".into()],
             source: std::io::Error::other("nope"),

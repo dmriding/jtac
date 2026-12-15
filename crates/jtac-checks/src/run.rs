@@ -76,7 +76,7 @@ pub fn run(spec: &Spec, ctx: &Context) -> Ran {
 pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     let started = Instant::now();
     let tool_version = probe_argv(&spec.argv)
-        .and_then(|argv| execute(&argv, &ctx.cwd, 4096, PROBE_TIMEOUT.min(spec.timeout)).ok())
+        .and_then(|argv| execute(&argv, spec, &ctx.cwd, 4096, PROBE_TIMEOUT.min(spec.timeout)).ok())
         .filter(|e| e.finished && e.exit == 0)
         .map_or_else(String::new, |e| first_line(&e.stdout.bytes));
     Probed {
@@ -94,7 +94,7 @@ pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
     let exec = if left.is_zero() {
         Err(io::ErrorKind::TimedOut.into())
     } else {
-        execute(&spec.argv, &ctx.cwd, ctx.capture_cap, left)
+        execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left)
     };
     let exec = exec.unwrap_or(Exec {
         exit: -1,
@@ -131,7 +131,13 @@ fn utf8_vars() -> impl Iterator<Item = (String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
 }
 
-fn execute(argv: &[String], cwd: &Path, cap: usize, timeout: Duration) -> io::Result<Exec> {
+fn execute(
+    argv: &[String],
+    spec: &Spec,
+    cwd: &Path,
+    cap: usize,
+    timeout: Duration,
+) -> io::Result<Exec> {
     let (argv0, args) = argv
         .split_first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty argv"))?;
@@ -140,6 +146,7 @@ fn execute(argv: &[String], cwd: &Path, cap: usize, timeout: Duration) -> io::Re
             .current_dir(cwd)
             .env_clear()
             .envs(scrub(utf8_vars()))
+            .envs(&spec.env)
             .env(NESTED_VAR, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

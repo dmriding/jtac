@@ -2,21 +2,21 @@
 //! to 5): the `integrity` check node first, its findings, then every policy check this gate
 //! runs, in order. A check read from CI is left out and named, or for the merge job taken
 //! as the body it read from the results file (section 15.2).
-//! With a cache, a check's node may be a hit; without one (`--preview`) every check runs and
-//! nothing is kept, because a pass computed on a dirty tree would be cached under HEAD's
-//! tree id.
+//! `Reuse` says whose passes a check's node may be a hit of.
 
 use std::path::Path;
 use std::time::Instant;
 
 use jtac_checks::diff::git::changes;
 use jtac_checks::diff::{Adoption, Report, report};
-use jtac_checks::{CAPTURE_CAP, Cache, Checked, Context, run, run_cached, specs};
+use jtac_checks::{
+    CAPTURE_CAP, Cache, CacheKey, Checked, Context, Files, files, run, run_cached, specs,
+};
 use jtac_core::{
     Body, Capture, CheckBody, Facts, FindingBody, GitOid, Node, Outcome, ReadCheck, Sha256Digest,
     SignedLever, Ts, Verdict, gate,
 };
-use jtac_policy::{Checks, INTEGRITY_CHECK_ID, POLICY_PATH, facts};
+use jtac_policy::{Checks, INTEGRITY_CHECK_ID, POLICY_PATH, Source, facts};
 
 use crate::policy::Loaded;
 use crate::refuse::Refusal;
@@ -43,6 +43,11 @@ pub struct Judged {
     /// Every captured stream of a fresh run, for the store; a hit's were kept before its
     /// entry was (`write::evidence`).
     pub captures: Vec<Vec<u8>>,
+    /// What each fresh node is kept under in the cache; one that did not pass ends the pass kept
+    /// there.
+    pub keys: Vec<(CacheKey, Node)>,
+    /// What the reader should know of how the checks were read.
+    pub notes: Vec<String>,
     /// Why the rules did not run: git could not read the diff.
     pub integrity_error: Option<String>,
     /// What the rules counted, when they ran.
@@ -68,6 +73,17 @@ pub struct Offered {
     /// The merge job's reading of each `ci` check, in policy order; empty for every other
     /// gate.
     pub observed: Vec<ReadCheck>,
+}
+
+/// Whose passes a run may take in place of running a check (DESIGN.md sections 10.4 and 11.1).
+#[derive(Clone, Copy)]
+pub enum Reuse<'a> {
+    /// No one's, and none is kept: `--preview`, since a pass on a dirty tree is no tree's.
+    None,
+    /// One on the same tree: CI, which takes no list's word for what a check reads.
+    Tree(&'a dyn Cache),
+    /// One on the files the check reads: the local gate.
+    Files(&'a dyn Cache),
 }
 
 /// Decisions 38 and 45's fact: no parent of `head`, and nothing behind any of them, ever
@@ -123,7 +139,7 @@ pub fn judge(
     head: Head,
     base: Base,
     now: Ts,
-    cache: Option<&dyn Cache>,
+    reuse: Reuse,
     offered: &Offered,
 ) -> Result<Judged, Refusal> {
     let checks = offered.checks;
@@ -171,29 +187,9 @@ pub fn judge(
             message: f.message.clone(),
         })));
     }
-    let ctx = Context {
-        cwd: repo.to_path_buf(),
-        capture_cap: CAPTURE_CAP,
-    };
-    for spec in specs(&loaded.policy) {
-        let Some(cache) = cache else {
-            nodes.push(node(Body::Check(run(&spec, &ctx).body)));
-            continue;
-        };
-        match run_cached(&spec, &ctx, cache, head.tree, facts.policy, now)
-            .map_err(Refusal::store)?
-        {
-            Checked::Hit(n) => nodes.push(n),
-            Checked::Ran {
-                node,
-                stdout,
-                stderr,
-            } => {
-                captures.extend([stdout, stderr]);
-                nodes.push(node);
-            }
-        }
-    }
+    let ran = run_checks(repo, loaded, head.tree, facts.policy, now, reuse)?;
+    nodes.extend(ran.nodes);
+    captures.extend(ran.captures);
     nodes.extend(
         offered
             .observed
@@ -220,10 +216,90 @@ pub fn judge(
         nodes,
         levers,
         captures,
+        keys: ran.keys,
+        notes: ran.notes,
         integrity_error,
         report,
         verdict,
     })
+}
+
+/// What [`run_checks`] leaves: `Judged`'s fields of the same names.
+#[derive(Default)]
+struct Ran {
+    nodes: Vec<Node>,
+    captures: Vec<Vec<u8>>,
+    keys: Vec<(CacheKey, Node)>,
+    notes: Vec<String>,
+}
+
+/// Every check this gate runs, in policy order, each run or taken from a pass `reuse` allows.
+fn run_checks(
+    repo: &Path,
+    loaded: &Loaded,
+    tree: GitOid,
+    policy: Sha256Digest,
+    now: Ts,
+    reuse: Reuse,
+) -> Result<Ran, Refusal> {
+    let ctx = Context {
+        cwd: repo.to_path_buf(),
+        capture_cap: CAPTURE_CAP,
+    };
+    let reads = &loaded.matchers.reads;
+    let listing = match reuse {
+        Reuse::Files(_) if reads.any() => {
+            repo::listing(repo, &tree).map_err(|e| Refusal::repository(&e))?
+        }
+        _ => Vec::new(),
+    };
+    let mut out = Ran::default();
+    for spec in specs(&loaded.policy) {
+        let (cache, read) = match reuse {
+            Reuse::None => {
+                out.nodes.push(Node {
+                    tree,
+                    policy,
+                    ts: now,
+                    body: Body::Check(run(&spec, &ctx).body),
+                });
+                continue;
+            }
+            Reuse::Tree(cache) => (cache, Files::Tree(tree)),
+            Reuse::Files(cache) => {
+                let (read, dead) = files(reads, &spec.id, tree, &listing);
+                out.notes
+                    .extend(dead.iter().map(|i| unmatched(loaded, &spec.id, *i)));
+                (cache, read)
+            }
+        };
+        match run_cached(&spec, &ctx, cache, tree, read, policy, now).map_err(Refusal::store)? {
+            Checked::Hit(node) => out.nodes.push(node),
+            Checked::Ran {
+                node,
+                key,
+                stdout,
+                stderr,
+            } => {
+                out.captures.extend([stdout, stderr]);
+                out.keys.push((key, node.clone()));
+                out.nodes.push(node);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The note for a `reads` pattern no file of the tree matches.
+fn unmatched(loaded: &Loaded, id: &str, index: usize) -> String {
+    let pattern = match &loaded.policy.checks[id].source {
+        Source::Run { reads: Some(r), .. } => r[index].as_str(),
+        _ => "",
+    };
+    format!(
+        "checks.{id}.reads `{pattern}` matches no file, so the check reads every file until it \
+         does: fix the pattern, or take it out"
+    )
 }
 
 /// The reserved check (DESIGN.md section 9.2): empty argv, jtac's version, `pass` when the
@@ -306,7 +382,7 @@ mod tests {
             };
             let now = "2026-10-10T18:30:00Z".parse().unwrap();
             let repo = Path::new("no-such-repository");
-            match judge(repo, &loaded, head, base, now, None, &offered) {
+            match judge(repo, &loaded, head, base, now, Reuse::None, &offered) {
                 Ok(_) => "judged".to_owned(),
                 Err(r) => r.what,
             }

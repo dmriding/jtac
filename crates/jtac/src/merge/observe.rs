@@ -230,6 +230,7 @@ mod tests {
     fn args(branch: &str) -> CheckArgs {
         CheckArgs {
             preview: false,
+            fresh: false,
             base: Some("old\nnegotiation: forged".into()),
             from: Some("abc".into()),
             results: Some("runs.json".into()),

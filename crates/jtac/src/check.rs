@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use jtac_checks::Cache;
 use jtac_checks::git::quoted;
+use jtac_checks::{Cache, MemoryCache};
 use jtac_core::{Body, FromHead, GateRef, Root, Scope, Sha256Digest, Ts};
 use jtac_policy::Checks;
 use jtac_sign::Identity;
@@ -13,7 +13,7 @@ use jtac_store::{Store, StoredRoot};
 
 use crate::chain::Chain;
 use crate::cli::CheckArgs;
-use crate::judge::Judged;
+use crate::judge::{Judged, Reuse};
 use crate::refuse::Refusal;
 use crate::survey::state_name;
 use crate::{
@@ -90,7 +90,14 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         checks: Checks::Run,
         observed: Vec::new(),
     };
-    let j = judge::judge(&repo, &loaded, head, base, now, cache.as_deref(), &offered)?;
+    let nothing = MemoryCache::default();
+    let reuse = match cache.as_deref() {
+        None => Reuse::None,
+        Some(_) if a.fresh => Reuse::Files(&nothing),
+        Some(kept) => Reuse::Files(kept),
+    };
+    let j = judge::judge(&repo, &loaded, head, base, now, reuse, &offered)?;
+    notes.extend(j.notes.iter().cloned());
     if let Some(why) = dirty {
         notes.push(format!(
             "the work tree is not HEAD's tree ({why}): the checks ran on it, the diff-integrity \
@@ -108,6 +115,7 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let Some(cache) = cache else {
         unreachable!("a signer and a cache come together")
     };
+    write::disproved(&j, cache)?;
     if repo::head(&repo).map_err(|e| Refusal::no_head(&e))? != head {
         return Err(Refusal::moved(None));
     }

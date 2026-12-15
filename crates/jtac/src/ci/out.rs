@@ -107,10 +107,13 @@ impl CiOut {
     pub fn decide(&mut self) {
         let hex = self.verdict.commit.hex();
         let name = ref_name(&self.verdict.commit);
-        let again = format!(
-            "delete the ref with `git update-ref -d {name}`, run `jtac check` on a clean tree at \
-             {hex}, and push the root again"
-        );
+        let remake = |check: &str| {
+            format!(
+                "delete the ref with `git update-ref -d {name}`, run `{check}` on a clean tree \
+                 at {hex}, and push the root again"
+            )
+        };
+        let again = remake("jtac check");
         let push = format!(
             "run `jtac check` at {hex} and push the root (`git push <remote> {name}`); the pre-push hook `jtac init` installs does both"
         );
@@ -152,8 +155,13 @@ impl CiOut {
                         ),
                         "The root's verdict is checked by running the same rules on the same diff \
                          under the same policy and gate version; a root that says otherwise was \
-                         not computed from this history.",
-                        format!("Run `jtac replay {hex}` where the root was written to see its nodes, then {again}."),
+                         not computed from this history, or it took an earlier pass of a check \
+                         that does not pass here: one whose `reads` leaves out what it reads, \
+                         or that reads the network or the clock.",
+                        format!(
+                            "Run `jtac replay {hex}` where the root was written to see its nodes, then {}.",
+                            remake("jtac check --fresh")
+                        ),
                     )),
                     Compared::Unverifiable if self.require_local_root => {
                         let (why_rule, how) = cure(h.cure, &self.base_rev, &name, &again);

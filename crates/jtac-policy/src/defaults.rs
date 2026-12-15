@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{Check, DEFAULT_TIMEOUT_SECS, Source};
-use crate::schema::{Fences, Integrity, Policy, Protected, Scope, strings};
+use crate::schema::{Fences, Files, Integrity, Policy, Protected, Scope, strings};
 
 /// What the CLI found in the tree.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +108,8 @@ pub fn default_policy(d: &Detected) -> Policy {
             source: Source::Run {
                 argv: run,
                 timeout_secs,
+                reads: None,
+                env: BTreeMap::new(),
             },
             required: true,
         };
@@ -137,6 +139,7 @@ pub fn default_policy(d: &Detected) -> Policy {
     Policy {
         version: 1,
         checks,
+        files: Files::default(),
         integrity: Integrity::default(),
         protected: Protected::default(),
         tiers: BTreeMap::new(),
@@ -158,6 +161,8 @@ mod tests {
                     source: Source::Run {
                         argv: strings(run),
                         timeout_secs: *timeout_secs,
+                        reads: None,
+                        env: BTreeMap::new(),
                     },
                     required: true,
                 };

@@ -16,6 +16,13 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
 - (0.2.38) The `jtac backtest` summary gives the share that would block a second time with
   the findings marked `preexisting` left out, `blocking_not_preexisting` and its per mille
   in `--json` (section 11.10): the rate an existing tree needs before a cap gates it.
+- (0.2.49) Policy version 3 (`DESIGN.md` section 10.4): `reads` names the files a check
+  reads, and `jtac check` reruns it only when one of them changed, on any branch or
+  worktree of the clone; `files.unchecked` names the files that are no check's; `env`
+  sets a check's variables. CI takes no such pass, and `jtac check --fresh` takes none.
+  Version 1 and 2 files read as they did; a gate older than 0.2.49 refuses a version 3
+  file, so move every gate first. A pass kept before 0.2.49 is not taken: each check runs
+  once after the upgrade.
 
 ### Changed
 

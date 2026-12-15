@@ -25,8 +25,18 @@ pub fn evidence(
     for node in &j.nodes {
         store.put_node(node).map_err(Refusal::store)?;
     }
-    for node in &j.nodes {
-        jtac_checks::store(cache, node).map_err(Refusal::store)?;
+    for (key, node) in &j.keys {
+        jtac_checks::store(cache, key, node).map_err(Refusal::store)?;
+    }
+    Ok(())
+}
+
+/// End every kept pass a run of `j`'s disproved. A check that failed and also changed the tree
+/// keeps nothing else, so this comes first
+/// (`a_fresh_check_that_fails_and_dirties_the_tree_ends_the_pass_too`).
+pub fn disproved(j: &Judged, cache: &mut dyn Cache) -> Result<(), Refusal> {
+    for (key, node) in &j.keys {
+        jtac_checks::disprove(cache, key, node).map_err(Refusal::store)?;
     }
     Ok(())
 }

@@ -127,6 +127,9 @@ pub struct CheckArgs {
     /// dirty tree
     #[arg(long)]
     pub preview: bool,
+    /// Run every check, whatever an earlier run passed
+    #[arg(long, conflicts_with = "from")]
+    pub fresh: bool,
     /// Diff from the merge base of REV and HEAD instead of the nearest covered ancestor,
     /// the upstream, or the default branch
     #[arg(long, value_name = "REV")]
@@ -329,6 +332,7 @@ mod tests {
     fn merge(results: Option<&str>, branch: Option<&str>) -> CheckArgs {
         CheckArgs {
             preview: false,
+            fresh: false,
             base: Some("def".into()),
             from: Some("abc".into()),
             results: results.map(Into::into),
@@ -390,6 +394,7 @@ mod tests {
             cli.command,
             Some(Command::Check(CheckArgs {
                 preview: true,
+                fresh: false,
                 base: Some("main".into()),
                 from: None,
                 results: None,

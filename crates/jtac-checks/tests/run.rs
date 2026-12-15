@@ -19,6 +19,7 @@ fn spec(argv: Vec<String>, timeout: Duration) -> Spec {
         id: "example".into(),
         argv,
         timeout,
+        env: std::collections::BTreeMap::new(),
     }
 }
 
@@ -262,6 +263,20 @@ fn output_exactly_at_the_cap_is_not_truncated() {
 fn a_signal_death_is_error_with_the_negated_signal() {
     let ran = run(&spec(shell("kill -15 $$", ""), MINUTE), &ctx(CAPTURE_CAP));
     assert_eq!((ran.body.outcome, ran.body.exit), (Outcome::Error, -15));
+}
+
+/// The marker is set last, so no spec a caller builds can switch the nesting fence off.
+#[test]
+fn a_spec_sets_its_own_variables_and_never_the_nesting_marker() {
+    let mut spec = spec(shell("env", "set"), MINUTE);
+    spec.env = [("EXAMPLE_LIMIT", "6144"), (jtac_checks::NESTED_VAR, "0")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    let ran = run(&spec, &ctx(CAPTURE_CAP));
+    let out = String::from_utf8_lossy(&ran.stdout);
+    let has = |want: String| out.lines().any(|l| l == want);
+    assert!(has("EXAMPLE_LIMIT=6144".into()), "{out}");
+    assert!(has(format!("{}=1", jtac_checks::NESTED_VAR)), "{out}");
 }
 
 /// The nesting marker is the one name the runner adds itself.

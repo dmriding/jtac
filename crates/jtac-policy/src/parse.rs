@@ -99,7 +99,7 @@ mod tests {
                 &format!("version = 1\n{CHECK}timeout_secs = 9007199254740992"),
                 "too_large",
             ),
-            ("version = 3", "version"),
+            ("version = 4", "version"),
             ("version = 0", "version"),
             ("version = 1\n[checks.fmt]\nrun = []", "empty_argv"),
             ("version = 1\n[checks.fmt]\nrun = [\"\"]", "empty_argv"),
@@ -189,6 +189,48 @@ mod tests {
         ];
         for (text, want) in table {
             assert_eq!(refused(text), *want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn version_3_refusal_table() {
+        let reads = format!("{CHECK}reads = [\"src/**\"]\n");
+        let env = format!("{CHECK}env = {{ A = \"b\" }}\n");
+        let files = "[files]\nunchecked = [\"**/*.md\"]\n";
+        let table: &[(&str, &str)] = &[
+            (&format!("version = 1\n{reads}"), "newer"),
+            (&format!("version = 2\n{reads}"), "newer"),
+            (&format!("version = 2\n{env}"), "newer"),
+            (&format!("version = 2\n{files}"), "newer"),
+            (&format!("version = 3\n{CHECK}reads = []"), "parse"),
+            (&format!("version = 1\n{CHECK}reads = []"), "parse"),
+            (&format!("version = 1\n{CHECK}env = {{}}"), "parse"),
+            ("version = 1\n[files]", "parse"),
+            ("version = 1\n[files]\nunchecked = []", "parse"),
+            ("version = 3\n[files]\nunchecked = []", "parse"),
+            (&format!("version = 3\n{CHECK}reads = \"src/**\""), "parse"),
+            (
+                &format!("version = 3\n{CHECK}reads = [\"/src/**\"]"),
+                "glob",
+            ),
+            (
+                &format!("version = 3\n{CHECK}reads = [\"!src/**\"]"),
+                "glob",
+            ),
+            (&format!("version = 3\n{CHECK}reads = [\"\"]"), "glob"),
+            ("version = 3\n[files]\nunchecked = [\"docs/\"]", "glob"),
+            ("version = 3\n[files]\nignored = [\"x\"]", "parse"),
+            (
+                &format!("version = 3\n{CHECK}env = {{ JTAC_CHECK = \"0\" }}"),
+                "env",
+            ),
+            (&format!("version = 3\n{CHECK}env = {{ A = 1 }}"), "parse"),
+        ];
+        for (text, want) in table {
+            assert_eq!(refused(text), *want, "{text:?}");
+        }
+        for ok in [reads, env, files.to_owned()] {
+            parse(&format!("version = 3\n{ok}")).unwrap();
         }
     }
 
@@ -349,7 +391,7 @@ mod tests {
         };
         assert_eq!(
             detail,
-            "unknown field `\\u{202E}x`, expected one of `version`, `checks`, `integrity`, \
+            "unknown field `\\u{202E}x`, expected one of `version`, `checks`, `files`, `integrity`, \
              `protected`, `tiers`, `fences`, `scope`"
         );
     }

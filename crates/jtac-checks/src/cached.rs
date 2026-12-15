@@ -5,6 +5,7 @@
 use jtac_core::{Body, GitOid, Node, Sha256Digest, Ts};
 
 use crate::cache::{Cache, CacheError, CacheKey, lookup};
+use crate::files::Files;
 use crate::run::{Context, probe, run_probed};
 use crate::spec::Spec;
 
@@ -17,6 +18,8 @@ pub enum Checked {
     Ran {
         /// The node.
         node: Node,
+        /// What a pass is kept under, and what a failure ends; with no tool version nothing is kept.
+        key: CacheKey,
         /// Captured stdout, cut at the cap.
         stdout: Vec<u8>,
         /// Captured stderr, cut at the cap.
@@ -33,26 +36,27 @@ impl Checked {
     }
 }
 
-/// `spec` for `tree` under `policy`, from the cache when its key is there.
+/// `spec` for `tree` under `policy`, from the cache when a pass on `files` is there.
 pub fn run_cached(
     spec: &Spec,
     ctx: &Context,
     cache: &dyn Cache,
     tree: GitOid,
+    files: Files,
     policy: Sha256Digest,
     now: Ts,
 ) -> Result<Checked, CacheError> {
     let probed = probe(spec, ctx);
-    if !probed.tool_version.is_empty() {
-        let key = CacheKey {
-            tree,
-            policy,
-            id: spec.id.clone(),
-            tool_version: probed.tool_version.clone(),
-        };
-        if let Some(hit) = lookup(cache, &key, now)? {
-            return Ok(Checked::Hit(hit));
-        }
+    let key = CacheKey {
+        files,
+        policy,
+        id: spec.id.clone(),
+        tool_version: probed.tool_version.clone(),
+    };
+    if !key.tool_version.is_empty()
+        && let Some(hit) = lookup(cache, &key, tree, now)?
+    {
+        return Ok(Checked::Hit(hit));
     }
     let ran = run_probed(spec, ctx, probed);
     let node = Node {
@@ -63,6 +67,7 @@ pub fn run_cached(
     };
     Ok(Checked::Ran {
         node,
+        key,
         stdout: ran.stdout,
         stderr: ran.stderr,
     })
@@ -84,6 +89,14 @@ mod tests {
             id: "probe".into(),
             argv: argv.iter().map(|s| (*s).to_owned()).collect(),
             timeout: Duration::from_secs(60),
+            env: std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn key_of(c: &Checked) -> &CacheKey {
+        match c {
+            Checked::Ran { key, .. } => key,
+            Checked::Hit(_) => unreachable!(),
         }
     }
 
@@ -105,20 +118,25 @@ mod tests {
         let now: Ts = "2026-10-10T18:30:00Z".parse().unwrap();
         let mut cache = MemoryCache::default();
         let known = spec(&["cargo", "--version"]);
-        let first = run_cached(&known, &ctx, &cache, tree, policy, now).unwrap();
+        let files = Files::Tree(tree);
+        let first = run_cached(&known, &ctx, &cache, tree, files, policy, now).unwrap();
         assert!(matches!(first, Checked::Ran { .. }));
         assert_eq!(body(&first).outcome, Outcome::Pass);
-        let again = run_cached(&known, &ctx, &cache, tree, policy, now).unwrap();
+        let again = run_cached(&known, &ctx, &cache, tree, files, policy, now).unwrap();
         assert!(matches!(again, Checked::Ran { .. }), "nothing kept yet");
-        assert!(crate::cache::store(&mut cache, first.node()).unwrap());
-        let second = run_cached(&known, &ctx, &cache, tree, policy, now).unwrap();
+        let Checked::Ran { key, .. } = &first else {
+            panic!("a first run runs: {first:?}")
+        };
+        assert!(crate::cache::store(&mut cache, key, first.node()).unwrap());
+        let second = run_cached(&known, &ctx, &cache, tree, files, policy, now).unwrap();
         assert!(matches!(second, Checked::Hit(_)), "{second:?}");
         assert_eq!(body(&second).cached_from, Some(first.node().id().unwrap()));
         let unknown = spec(&["git", "--version"]);
         for _ in 0..2 {
-            let got = run_cached(&unknown, &ctx, &cache, tree, policy, now).unwrap();
+            let got = run_cached(&unknown, &ctx, &cache, tree, files, policy, now).unwrap();
             assert!(matches!(got, Checked::Ran { .. }));
             assert_eq!(body(&got).tool_version, "");
+            assert!(!crate::cache::store(&mut cache, key_of(&got), got.node()).unwrap());
         }
     }
 }

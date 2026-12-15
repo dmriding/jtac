@@ -373,6 +373,8 @@ mod tests {
             nodes,
             levers: Vec::new(),
             captures: Vec::new(),
+            keys: Vec::new(),
+            notes: Vec::new(),
             integrity_error: None,
             report: None,
         }

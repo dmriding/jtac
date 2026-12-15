@@ -129,8 +129,8 @@ the policy's `job`. Both files are protected, so each change is a finding a waiv
 
 1. Every clone's gate reads version 2 (0.2.21 or newer), and `jtac.yml` pins an action
    release whose notes say it reads CI results.
-2. In `.jtac/policy.toml` set `version = 2` and give each check CI already runs its `ci`
-   line in place of `run` and `timeout_secs`.
+2. In `.jtac/policy.toml` set `version = 2` if it is lower, and give each check CI already
+   runs its `ci` line in place of `run`, `timeout_secs`, `reads` and `env`.
 3. `git rm .github/workflows/jtac.yml`, then `jtac init --ci github`: it keeps the keys and
    the trust file and writes the workflow with the trigger that policy needs.
 4. Commit both in one pull request. It changes `.jtac/` and `.github/`, so it takes a

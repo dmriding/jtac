@@ -28,6 +28,7 @@ use crate::check::Site;
 use crate::ci::{self, head, levers};
 use crate::cli::CheckArgs;
 use crate::headof;
+use crate::judge::Reuse;
 use crate::refuse::Refusal;
 use crate::repo::{self, Base, Head};
 use crate::trust::Signers;
@@ -211,7 +212,15 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         commit: job.old.commit.hex(),
         from: format!("--base {}, the branch's old tip", job.base_rev),
     };
-    let j = judge::judge(repo, loaded, job.head, base, now, Some(&cache), &offered)?;
+    let j = judge::judge(
+        repo,
+        loaded,
+        job.head,
+        base,
+        now,
+        Reuse::Tree(&cache),
+        &offered,
+    )?;
     if repo::head(repo).map_err(|e| Refusal::no_head(&e))? != job.head {
         return Err(Refusal::moved(None));
     }
