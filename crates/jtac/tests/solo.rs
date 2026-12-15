@@ -1068,7 +1068,7 @@ fn a_line_of_the_ledger_cut_short_costs_no_other() {
     assert_eq!(json(&repo, &["ledger"]).1["unread"], 1);
 }
 
-/// What a teammate pushed is not this push's leak, however the line is moved about.
+/// What the remote already holds is not this push's leak, however the line is moved about.
 #[test]
 fn a_secret_line_the_remote_holds_is_said_and_stops_nothing() {
     let (origin, repo) = cloned();
