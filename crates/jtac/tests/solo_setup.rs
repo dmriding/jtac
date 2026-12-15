@@ -89,41 +89,64 @@ fn setup_writes_nothing_git_status_shows_and_remove_takes_the_hook_out() {
     assert_eq!(push(&repo).0, 0, "no hook, no gate");
 }
 
-/// A tool such as husky owns `core.hooksPath`, in the tracked files, and puts it back on
-/// every install: jtac's hook lives in config, and git runs the tool's after it.
+const THEIRS: &str = "#!/bin/sh\n[ ! -e STOP ] || { echo the team says no >&2; exit 1; }\n";
+
+/// Setup where a push already runs another hook, at `theirs`: jtac's goes in config, both
+/// run, a push of nothing is known to be jtac's, and `--remove` leaves the other as it was.
 #[cfg(unix)]
-#[test]
-fn setup_leaves_git_status_empty_and_the_teams_hook_running() {
-    let (_origin, repo) = cloned();
-    let theirs = "#!/bin/sh\n[ ! -e STOP ] || { echo the team says no >&2; exit 1; }\n";
-    executable(&repo.write(".husky/pre-push", theirs.as_bytes()));
-    repo.commit("the team's hook");
-    repo.git(&["config", "core.hooksPath", ".husky"]);
-    let (code, said, err) = jtac(&repo, &["init", "--solo"]);
-    if !config_hooks(&repo) {
+fn both_hooks_run(repo: &Repo, theirs: &std::path::Path) {
+    let (code, said, err) = jtac(repo, &["init", "--solo"]);
+    if !config_hooks(repo) {
         assert_eq!(code, 2, "{said}");
         assert!(err.contains("Install git 2.54 or later"), "{err}");
         return;
     }
     assert_eq!(code, 0, "{err}");
     assert!(said.contains("hook.jtac"), "{said}");
-    assert_eq!(status(&repo), "");
-    leak(&repo);
-    let (code, err) = push(&repo);
+    assert_eq!(status(repo), "");
+    leak(repo);
+    let (code, err) = push(repo);
     assert_ne!(code, 0);
     assert!(err.contains("JT-SEC-001"), "{err}");
     repo.git(&["reset", "-q", "--hard", "HEAD^"]);
     repo.write("web/a.txt", b"good, again\n");
     repo.commit("clean");
     repo.write("STOP", b"");
-    let (code, err) = push(&repo);
+    let (code, err) = push(repo);
     assert_ne!(code, 0);
     assert!(err.contains("the team says no"), "{err}");
     std::fs::remove_file(repo.path().join("STOP")).unwrap();
-    assert_eq!(push(&repo).0, 0);
-    jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(push(repo).0, 0);
+    let (code, err) = push(repo);
+    assert_eq!(code, 0);
+    assert!(!err.contains("judged nothing"), "jtac's hook ran: {err}");
+    jtac(repo, &["init", "--solo", "--remove"]);
     let left = repo.command("git", &["config", "--get-regexp", "^hook\\."]);
     assert_eq!(left.status.code(), Some(1), "{left:?}");
+    assert_eq!(std::fs::read_to_string(theirs).unwrap(), THEIRS);
+}
+
+/// A tool such as husky owns `core.hooksPath`, in the tracked files, and puts it back on
+/// every install.
+#[cfg(unix)]
+#[test]
+fn setup_leaves_git_status_empty_and_the_teams_hook_running() {
+    let (_origin, repo) = cloned();
+    let theirs = repo.write(".husky/pre-push", THEIRS.as_bytes());
+    executable(&theirs);
+    repo.commit("the team's hook");
+    repo.git(&["config", "core.hooksPath", ".husky"]);
+    both_hooks_run(&repo, &theirs);
+}
+
+/// A person's own `pre-push` in `.git/hooks`, which no commit holds.
+#[cfg(unix)]
+#[test]
+fn setup_keeps_a_hook_file_in_the_hooks_directory_running() {
+    let (_origin, repo) = cloned();
+    let theirs = repo.write(".git/hooks/pre-push", THEIRS.as_bytes());
+    executable(&theirs);
+    both_hooks_run(&repo, &theirs);
 }
 
 #[test]
