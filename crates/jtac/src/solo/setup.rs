@@ -49,15 +49,10 @@ struct Step {
 /// Set this clone's gate up, or take its hook out.
 pub fn setup(a: &InitArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let repo = repo::root(cwd).map_err(|e| Refusal::repository(&e))?;
-    let head = repo::head(&repo).map_err(|e| Refusal::no_head(&e))?;
-    if holds(&repo, &head)? || default_holds(&repo)? {
-        return Err(teams());
-    }
     let store = Store::open(&repo).map_err(Refusal::store)?;
-    let exe = hookfile::exe()?;
     let done = match a.remove {
         true => remove(&repo, &store, a.dry_run)?,
-        false => install(&repo, &store, &exe, a.dry_run)?,
+        false => install(&repo, &store, a.dry_run)?,
     };
     let text = match a.json {
         true => render::json(&done)?,
@@ -66,7 +61,14 @@ pub fn setup(a: &InitArgs, cwd: &Path) -> Result<Printed, Refusal> {
     Ok(Printed::verdict(text, true))
 }
 
-fn install(repo: &Path, store: &Store, exe: &str, dry: bool) -> Result<Done, Refusal> {
+/// Refused where the repository has a gate; `--remove` is not, so a clone whose team took
+/// jtac up can still take its own hook out (`remove_works_after_the_repository_gains_a_gate`).
+fn install(repo: &Path, store: &Store, dry: bool) -> Result<Done, Refusal> {
+    let head = repo::head(repo).map_err(|e| Refusal::no_head(&e))?;
+    if holds(repo, &head)? || default_holds(repo)? {
+        return Err(teams());
+    }
+    let exe = &hookfile::exe()?;
     let policy = store.dir().join(FILE);
     let place = place(repo, exe)?;
     let mut steps = Vec::new();
@@ -74,8 +76,9 @@ fn install(repo: &Path, store: &Store, exe: &str, dry: bool) -> Result<Done, Ref
     match policy.exists() {
         true => steps.push(step("policy", "kept", at)),
         false => {
+            let text = starter(repo)?;
             if !dry {
-                write_new("the clone's policy", &policy, &starter(repo)?)?;
+                write_new("the clone's policy", &policy, &text)?;
             }
             steps.push(step("policy", "wrote", at));
         }
@@ -86,6 +89,9 @@ fn install(repo: &Path, store: &Store, exe: &str, dry: bool) -> Result<Done, Ref
         Place::Config(false) => {
             if !dry {
                 configure(repo, exe)?;
+                if !live(repo, &hookfile::command(exe)?)? {
+                    return Err(unrun());
+                }
             }
             steps.push(step("hook", "wrote", config));
         }
@@ -119,7 +125,8 @@ fn install(repo: &Path, store: &Store, exe: &str, dry: bool) -> Result<Done, Ref
 fn remove(repo: &Path, store: &Store, dry: bool) -> Result<Done, Refusal> {
     let mut steps = Vec::new();
     let config = format!("hook.{CONFIG_NAME} in this clone's git config");
-    match local(repo)? {
+    let local = hookfile::commands(repo, true)?;
+    match !local.is_empty() && local.iter().all(|c| hookfile::runs_jtac(c)) {
         true => {
             if !dry {
                 let section = format!("hook.{CONFIG_NAME}");
@@ -148,11 +155,16 @@ fn remove(repo: &Path, store: &Store, dry: bool) -> Result<Done, Refusal> {
 }
 
 /// Config where this git runs it, which no tool that owns the hooks directory takes back;
-/// else the directory's `pre-push` where nothing else is.
+/// else the directory's `pre-push` where nothing else is. A `hook.jtac` that runs anything
+/// else is someone's own, by that name.
 fn place(repo: &Path, exe: &str) -> Result<Place, Refusal> {
     if hookfile::config_hooks(repo)? {
-        let want = hookfile::command(exe);
-        let there = local(repo)? && hookfile::entry(repo)? == Some((want, true));
+        let want = hookfile::command(exe)?;
+        let every = hookfile::commands(repo, false)?;
+        if let Some(other) = every.iter().find(|c| !hookfile::runs_jtac(c)) {
+            return Err(taken(other));
+        }
+        let there = !hookfile::commands(repo, true)?.is_empty() && live(repo, &want)?;
         return Ok(Place::Config(there));
     }
     let hooks_path = repo::config(repo, "core.hooksPath").map_err(|e| Refusal::repository(&e))?;
@@ -167,36 +179,20 @@ fn place(repo: &Path, exe: &str) -> Result<Place, Refusal> {
     }
 }
 
-/// Whether `hook.jtac` is in the clone's own config, the one `--remove` can take it from.
-fn local(repo: &Path) -> Result<bool, Refusal> {
-    let key = format!("hook.{CONFIG_NAME}.command");
-    let args = ["config", "--local", "--get", &key];
-    Ok(repo::probe(repo, &args, 1)
-        .map_err(|e| Refusal::repository(&e))?
-        .is_some())
+/// Whether git runs `want` at a push: it lists the hook, and the command it takes for it,
+/// the last one it reads, is `want`.
+fn live(repo: &Path, want: &str) -> Result<bool, Refusal> {
+    let last = hookfile::commands(repo, false)?.pop();
+    Ok(hookfile::listed(repo)? && last.as_deref() == Some(want))
 }
 
 fn configure(repo: &Path, exe: &str) -> Result<(), Refusal> {
-    let key = |k: &str| format!("hook.{CONFIG_NAME}.{k}");
-    run(
-        repo,
-        &[
-            "config",
-            "--local",
-            &key("command"),
-            &hookfile::command(exe),
-        ],
-    )?;
-    run(
-        repo,
-        &[
-            "config",
-            "--local",
-            "--replace-all",
-            &key("event"),
-            "pre-push",
-        ],
-    )
+    let command = hookfile::command(exe)?;
+    for (k, value) in [("command", command.as_str()), ("event", "pre-push")] {
+        let key = format!("hook.{CONFIG_NAME}.{k}");
+        run(repo, &["config", "--local", "--replace-all", &key, value])?;
+    }
+    Ok(())
 }
 
 fn run(repo: &Path, args: &[&str]) -> Result<(), Refusal> {
@@ -258,6 +254,38 @@ fn teams() -> Refusal {
     )
 }
 
+/// Someone's own hook named `jtac` in git config.
+fn taken(command: &str) -> Refusal {
+    Refusal::new(
+        format!(
+            "`hook.{CONFIG_NAME}` in git config runs `{}`, which is not jtac's hook.",
+            plain(command)
+        ),
+        "jtac does not take a hook over: replacing that command would switch its owner's \
+         check off.",
+        format!(
+            "Rename that hook in the config file that `git config --show-origin \
+             --get-regexp '^hook\\.{CONFIG_NAME}\\.'` names, then run `jtac init --solo` again."
+        ),
+    )
+}
+
+/// jtac's entry is written, and git does not run it.
+fn unrun() -> Refusal {
+    Refusal::new(
+        format!(
+            "jtac's hook is in this clone's git config as `hook.{CONFIG_NAME}`, and git does \
+             not run it at a push."
+        ),
+        "Config read after it can switch a hook off or reset its events, and a worktree's \
+         config can give it another command; a gate git does not run is not there, so setup \
+         does not say it is.",
+        "Run `git hook list --show-scope pre-push` and `git config --show-origin \
+         --get-regexp '^hook\\.'`, remove the line that stops it, then run `jtac init --solo` \
+         again.",
+    )
+}
+
 /// A git that runs no hook from config, and a hooks directory jtac cannot have to itself.
 fn old_git(path: &Path) -> Refusal {
     let (major, minor) = CONFIG_HOOKS;
@@ -284,6 +312,8 @@ mod tests {
     fn each_refusal_has_three_parts() {
         for r in [
             teams(),
+            taken("make lint"),
+            unrun(),
             old_git(Path::new("/workspace/example-app/.husky/pre-push")),
         ] {
             for part in [&r.what, &r.why, &r.how] {

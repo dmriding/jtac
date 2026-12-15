@@ -149,6 +149,70 @@ fn setup_keeps_a_hook_file_in_the_hooks_directory_running() {
     both_hooks_run(&repo, &theirs);
 }
 
+/// Config that disables the hook or resets its events is git's to judge: setup asks it.
+#[test]
+fn setup_says_set_up_only_where_git_runs_the_hook() {
+    let (_origin, repo) = cloned();
+    if !config_hooks(&repo) {
+        return;
+    }
+    repo.git(&["config", "hook.jtac.enabled", "false"]);
+    for _ in 0..2 {
+        let (code, said, err) = jtac(&repo, &["init", "--solo"]);
+        assert_eq!(code, 2, "{said}");
+        assert!(err.contains("git does not run it"), "{err}");
+    }
+    repo.git(&["config", "--unset", "hook.jtac.enabled"]);
+    let (code, said, err) = jtac(&repo, &["init", "--solo"]);
+    assert_eq!(code, 0, "{err}");
+    let kept = |l: &str| l.starts_with("kept") && l.contains("hook.jtac");
+    assert!(said.lines().any(kept), "{said}");
+    leak(&repo);
+    assert_ne!(push(&repo).0, 0);
+}
+
+/// A `hook.jtac` the person wrote runs something else: setup refuses it and `--remove`
+/// leaves it.
+#[test]
+fn setup_and_remove_leave_a_hook_named_jtac_that_is_someone_elses() {
+    let (_origin, repo) = cloned();
+    repo.git(&["config", "hook.jtac.command", "make lint"]);
+    repo.git(&["config", "hook.jtac.event", "pre-commit"]);
+    if config_hooks(&repo) {
+        let (code, _, err) = jtac(&repo, &["init", "--solo"]);
+        assert_eq!(code, 2);
+        assert!(
+            err.contains("`make lint`, which is not jtac's hook"),
+            "{err}"
+        );
+    }
+    let (code, said, _) = jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(code, 0);
+    assert!(said.contains("absent"), "{said}");
+    let left = repo.git(&["config", "--get-regexp", "^hook\\.jtac\\."]);
+    assert_eq!(
+        left,
+        "hook.jtac.command make lint\nhook.jtac.event pre-commit"
+    );
+}
+
+/// The team commits a policy after the person set up their own: the hook still comes out.
+#[test]
+fn remove_works_after_the_repository_gains_a_gate() {
+    let (_origin, repo) = cloned();
+    let (code, _, err) = jtac(&repo, &["init", "--solo"]);
+    assert_eq!(code, 0, "{err}");
+    repo.write(".jtac/policy.toml", b"version = 3\n");
+    repo.commit("the team's gate");
+    assert_eq!(jtac(&repo, &["init", "--solo"]).0, 2);
+    let (code, said, err) = jtac(&repo, &["init", "--solo", "--remove"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(said.contains("removed"), "{said}");
+    let left = repo.command("git", &["config", "--get-regexp", "^hook\\."]);
+    assert_eq!(left.status.code(), Some(1), "{left:?}");
+    assert!(!repo.path().join(".git/hooks/pre-push").exists());
+}
+
 #[test]
 fn setup_is_refused_where_the_repository_has_a_gate() {
     let (_origin, repo) = cloned();

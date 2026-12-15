@@ -36,8 +36,9 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   given in that clone.
 - (0.2.51) `jtac init --solo` sets up a clone's own gate (`DESIGN.md` section 11.11):
   the policy from what detection finds, and the hook, from git 2.54 in the clone's config,
-  where a tool that owns `core.hooksPath` keeps its own hook, and `jtac status` counts
-  as jtac's. `git status` shows none of it; `jtac init --solo --remove` takes the hook out.
+  where a tool that owns `core.hooksPath` keeps its own hook; setup says it is in only once
+  `git hook list` names it. `git status` shows none of it; `jtac init --solo --remove`
+  takes the hook out.
 
 ### Changed
 
