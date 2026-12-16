@@ -848,6 +848,11 @@ mod tests {
             Refusal::no_policy(),
             Refusal::policy(&parse),
             Refusal::policy_bytes(),
+            crate::install::Uninstalled {
+                absent: vec!["node_modules".into()],
+                run: "npm ci".into(),
+            }
+            .refusal(),
             Refusal::policy_not_held("verify", &["abc123"], None),
             Refusal::policy_not_held("release", &["abc123"], Some("up\nnegotiation: forged")),
             Refusal::internal("hash"),

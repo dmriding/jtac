@@ -1477,3 +1477,26 @@ fn a_remote_pushed_to_elsewhere_than_it_is_fetched_from_answers_for_nothing() {
     repo.git(&["remote", "set-url", "--add", "origin", &at]);
     assert!(stopped(&repo, "feature").contains("JT-SEC-001"));
 }
+
+/// Until the install `[install]` names has run in a work tree, `jtac check` runs nothing there
+/// and every stop names the install, since each check would fail for want of it.
+#[test]
+fn a_work_tree_whose_install_has_not_run_runs_no_check_and_names_the_install() {
+    let policy = format!("{POLICY}[install]\nrun = [\"mkdir\", \"deps\"]\nmakes = [\"deps\"]\n");
+    let (_origin, repo) = clone_with(&policy);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, standing(&v, "web")), (1, "unproved"), "{v}");
+    let how = v["stops"][0]["how"].as_str().unwrap();
+    assert!(
+        how.starts_with("`deps` is not in this work tree: the install has not run here. Run `mkdir deps` here, then `jtac check`."),
+        "{how}"
+    );
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("`deps` is not in this work tree"), "{said}");
+    std::fs::create_dir(repo.path().join("deps")).unwrap();
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, &v["banner"]), (0, &"CLEARED HOT".into()), "{v}");
+    gone(&repo, "feature");
+}

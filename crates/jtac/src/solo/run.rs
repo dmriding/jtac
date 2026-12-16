@@ -86,6 +86,9 @@ impl Solo<'_> {
         here: &OnDisk,
         notes: &mut Vec<String>,
     ) -> Result<(Vec<Run>, Missing, GitOid), Refusal> {
+        if crate::install::uninstalled(self.repo, &self.loaded.policy).is_some() {
+            return Ok((Vec::new(), BTreeMap::new(), here.tree));
+        }
         let last = self.last_runs().unwrap_or_default();
         let mut specs: Vec<&Spec> = (rows.iter().filter(|row| due(row, a)))
             .filter_map(|row| row.spec.as_ref())

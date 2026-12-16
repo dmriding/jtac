@@ -145,6 +145,7 @@ pub fn default_policy(d: &Detected) -> Policy {
         tiers: BTreeMap::new(),
         fences: Fences::default(),
         scope: Scope::default(),
+        install: None,
     }
 }
 

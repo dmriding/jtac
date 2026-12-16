@@ -395,6 +395,7 @@ mod tests {
             tiers: BTreeMap::new(),
             fences: Fences::default(),
             scope: Scope::default(),
+            install: None,
         };
         let protected = policy.matchers().unwrap().protected;
         assert!(protected.is_match(".jtac/policy.toml"));

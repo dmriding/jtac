@@ -223,6 +223,7 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
               so CI has nothing left to find."
             .to_owned(),
         how: match ids.iter().find_map(|id| Some((id, j.missing.get(id)?))) {
+            _ if let Some(u) = &j.uninstalled => format!("{}. {}", u.what(), u.how()),
             None if j.stops.iter().any(|s| matches!(s, Stop::Failed(_))) => {
                 "Fix what failed above, then run `jtac check`: a failure ends the run before \
                  these."
