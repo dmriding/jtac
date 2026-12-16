@@ -578,7 +578,8 @@ fn the_file_cache_round_trips_and_a_bad_file_is_a_miss() {
 /// A ref nobody wrote through jtac is noise: listing it as skipped keeps every reader
 /// judging the tip, and the writer's own refs still list (issue 30). Its name is the
 /// pusher's choice, so the command the note names must not run it through `sh`, and a
-/// name that is not UTF-8 is skipped like any other.
+/// name that is not UTF-8 is skipped like any other: on Linux alone, as macOS refuses such a
+/// file name and git cannot write the ref there.
 #[test]
 fn roots_skips_a_ref_the_writer_would_not_write_with_a_note() {
     let repo = with_commit(&[]);
@@ -635,7 +636,7 @@ fn roots_skips_a_ref_the_writer_would_not_write_with_a_note() {
         );
         repo.git(&["update-ref", "-d", hostile]);
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt as _;
         let raw = std::ffi::OsStr::from_bytes(b"refs/jtac/roots/zz/\xff");
