@@ -45,18 +45,25 @@ impl Solo<'_> {
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
         let mut notes = Vec::new();
         let (ran, missing, disk) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
+        let mut main = Vec::new();
         if a.before {
             let after = self.on_disk()?;
             let rows = self.rows(span.tree, after.tree, &a.checks, &mut Vec::new())?;
-            self.before(head, &span, &rows, &after, !a.checks.is_empty(), &mut notes)?;
+            main = self.before(head, &span, &rows, &after, !a.checks.is_empty(), &mut notes)?;
         }
+        let fresh = !ran.is_empty() || !main.is_empty();
         let ask = self.ask(&a.checks)?;
         let mut j = self.judge(head, disk, &ask)?;
         let commit = head.commit.hex();
         j.notes.extend(notes);
         j.missing = missing;
+        if fresh {
+            j.failing = self.failing(span.commit.as_deref(), &ran, &main);
+        }
         if disk != head.tree {
-            let sent = out::stops(&self.judge(head, head.tree, &ask)?, self.store);
+            let mut sent = self.judge(head, head.tree, &ask)?;
+            sent.failing = j.failing.clone();
+            let sent = out::stops(&sent, self.store);
             j.loose = !sent.is_empty();
             let mut note = format!(
                 "Not committed: {}. A push sends HEAD, without that",
@@ -75,9 +82,16 @@ impl Solo<'_> {
             j.notes.push(note);
         }
         let mut shown = out::out("check", &j, self.store, &ran);
-        if !ran.is_empty() {
+        if fresh {
             let pass = shown.pass;
-            let kept = self.record(What::Check { commit, pass, ran });
+            let base = span.commit.filter(|_| !main.is_empty());
+            let kept = self.record(What::Check {
+                commit,
+                pass,
+                ran,
+                main,
+                base,
+            });
             shown.notes.extend(kept.err().map(|e| e.what));
         }
         Ok(Printed::verdict(out::render(&shown, a.json)?, shown.pass))
@@ -212,11 +226,12 @@ impl Solo<'_> {
             }
             return Ok(None);
         }
-        let said = Run {
-            id: spec.id.clone(),
-            outcome: ran.body.outcome,
-            ms: ran.body.duration_ms,
-        };
+        let said = Run::of(
+            spec,
+            Some(key.files),
+            ran.body.outcome,
+            ran.body.duration_ms,
+        );
         let after = self.on_disk()?.tree;
         let (read, every) = self.read(&spec.id, after)?;
         let moved = read != key.files;
@@ -291,6 +306,8 @@ mod tests {
                     id: id.to_owned(),
                     outcome,
                     ms,
+                    check: None,
+                    files: None,
                 },
             )
         };

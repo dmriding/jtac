@@ -52,6 +52,11 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   clone that jtac installs and keeps; a failure there lets the push through, for this change
   alone (`DESIGN.md` section 11.11). A check's `before_env` hands that run `{base}` and
   `{head}` (section 10.4).
+- (0.2.56) Under a clone's own gate, the stop of a check that keeps failing, over runs and
+  edits to what it reads, says so and starts its fix with `jtac check --before <id>`
+  (`DESIGN.md` section 11.11); it still stops the push. In `jtac ledger --json` a run here
+  gains `check` and `files`, and a check line what `--before` came to on main (`main`) and
+  at which commit (`base`).
 
 ### Changed
 

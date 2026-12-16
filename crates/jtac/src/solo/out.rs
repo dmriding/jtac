@@ -198,6 +198,8 @@ fn failed(row: &Row, j: &Judged, store: &Store) -> StopOut {
         };
     }
     let main = row.main.as_ref().map(|p| p.body.outcome);
+    let to_end = body.is_some_and(|b| b.outcome == Outcome::Fail);
+    let keeps = (j.failing.get(&row.check.id)).filter(|_| to_end && main.is_none());
     let before = match (&j.span.commit, main) {
         (Some(base), None) => format!(
             " If it fails on main too, `jtac check --before {id}` runs it there, at {}, and jtac \
@@ -224,11 +226,34 @@ fn failed(row: &Row, j: &Judged, store: &Store) -> StopOut {
     };
     let mut output = tail(body.map(|b| &b.stdout.sha));
     output.extend(tail(body.map(|b| &b.stderr.sha)));
+    let mut what = format!("check `{id}` failed on these files, exit {exit}");
+    let fix = format!("`{argv}`, fix what it reports, then `jtac check {id}`");
+    let how = match (keeps, &j.span.commit) {
+        (Some(k), Some(base)) => {
+            let (runs, versions, trees) = (k.runs, k.versions, k.trees);
+            let _ = write!(
+                what,
+                ", and keeps failing here: its last {runs} runs, on {versions} versions of the \
+                 files it reads"
+            );
+            if trees > 1 {
+                let _ = write!(what, ", in {trees} work trees of this clone");
+            }
+            format!(
+                "Before you change code for it, run `jtac check --before {id}`: a failure that \
+                 outlasts edits to what it reads can be main's or this machine's, and one that \
+                 fails on main at {} too is let through. If main passes it, the failure is this \
+                 change's: run {fix}.",
+                &base[..12]
+            )
+        }
+        _ => format!("Run {fix}.{before}"),
+    };
     StopOut {
         kind: "failed",
-        what: format!("check `{id}` failed on these files, exit {exit}"),
+        what,
         why: "CI runs it too, so the push would spend a CI run to say the same.".to_owned(),
-        how: format!("Run `{argv}`, fix what it reports, then `jtac check {id}`.{before}"),
+        how,
         output,
     }
 }

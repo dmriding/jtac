@@ -29,7 +29,7 @@ use crate::policy::Loaded;
 use crate::refuse::Refusal;
 use crate::repo::{self, Entry, Head, RepoError};
 
-use ledger::{Asked, Reasons};
+use ledger::{Asked, Reasons, Streak};
 pub use secrets::Secret;
 
 /// The clone's policy, under its store.
@@ -97,6 +97,8 @@ struct Judged {
     missing: BTreeMap<String, String>,
     /// The install this work tree has not run, where HEAD is what was judged.
     uninstalled: Option<Uninstalled>,
+    /// The checks that keep failing here, read where one stops the push.
+    failing: BTreeMap<String, Streak>,
 }
 
 /// What is asked of a change.
@@ -397,9 +399,15 @@ impl<'a> Solo<'a> {
             false => 0,
         };
         let checks: Vec<Check> = rows.iter().map(|r| r.check.clone()).collect();
+        let stops = stops(secrets.len(), &checks, unsaid);
+        let failing = match stops.iter().any(|s| matches!(s, Stop::Failed(_))) {
+            true => self.failing(span.commit.as_deref(), &[], &[]),
+            false => BTreeMap::new(),
+        };
         Ok(Judged {
             commit: tip.commit,
-            stops: stops(secrets.len(), &checks, unsaid),
+            stops,
+            failing,
             span,
             rows,
             secrets,
