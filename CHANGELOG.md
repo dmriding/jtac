@@ -94,6 +94,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
 - (0.2.47) Dependencies: base64 0.23.1, jiff 1.1.0, process-wrap 11.0.0, serde 1.0.230,
   serde_json 1.0.157 (RUSTSEC-2026-0649, 0650 and 0659), sha2 0.11.3, shuck-ast and
   shuck-parser 0.2.12.
+- (0.2.53) Dependencies: jiff 1.1.1, process-wrap 11.1.0, similar 3.3.0. CI: the tests run
+  on macOS too, in the `test-macos` job, which the merge job reads as `rust-test-macos`.
 
 ### Fixed
 
