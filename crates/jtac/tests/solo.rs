@@ -296,8 +296,8 @@ fn a_secret_the_remote_already_holds_stops_nothing() {
     gone(&repo, "feature");
 }
 
-/// The failure is found by running the check there, on a clone that has what it needs, and
-/// never by jtac on a bare copy of main, where it would fail for want of that.
+/// A failure main shares shows by a run of the check there, here by hand; `jtac check
+/// --before` runs it in a tree with the install (`a_failure_main_shares_is_run_there_by_before`).
 #[test]
 fn a_check_that_failed_before_the_change_lets_the_push_go_and_says_so() {
     let (_origin, repo) = cloned();
@@ -316,7 +316,10 @@ fn a_check_that_failed_before_the_change_lets_the_push_go_and_says_so() {
     let said = stopped(&repo, "feature");
     let main = repo.git(&["rev-parse", "origin/main"]);
     assert!(
-        said.contains(&format!("`git switch --detach {}`", &main[..12])),
+        said.contains(&format!(
+            "`jtac check --before web` runs it there, at {}",
+            &main[..12]
+        )),
         "{said}"
     );
     repo.git(&["switch", "-q", "--detach", "origin/main"]);
@@ -328,6 +331,153 @@ fn a_check_that_failed_before_the_change_lets_the_push_go_and_says_so() {
     assert!(
         said.contains("`web` failed, exit 1, as it did before this change"),
         "{said}"
+    );
+}
+
+/// `[install]` for the tests of `--before`: `git init` makes `deps` and can run again.
+const DEPS: &str = "[install]\nrun = [\"git\", \"init\", \"-q\", \"deps\"]\nmakes = [\"deps\"]\n";
+
+/// A clone whose check `web` runs `run` on `web/a.txt`, `--before` pointed into `away`.
+fn before_clone(run: &str, away: &Repo) -> (Repo, Repo) {
+    install_clone(run, DEPS, away)
+}
+
+fn install_clone(run: &str, install: &str, away: &Repo) -> (Repo, Repo) {
+    let policy = format!("version = 3\n[checks.web]\nrun = {run}\nreads = [\"web/**\"]\n{install}");
+    let (origin, repo) = clone_with(&policy);
+    std::fs::create_dir(repo.path().join("deps")).unwrap();
+    let side = away
+        .path()
+        .join("base")
+        .to_string_lossy()
+        .replace('\\', "/");
+    repo.git(&["config", "jtac.beforetree", &side]);
+    (origin, repo)
+}
+
+#[test]
+fn a_failure_main_shares_is_run_there_by_before_and_let_through() {
+    let away = Repo::empty();
+    let nope = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;
+    let (_origin, repo) = before_clone(nope, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    stopped(&repo, "feature");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (0, "failed_before"), "{v}");
+    let main = repo.git(&["rev-parse", "origin/main"]);
+    let said = format!("`web` fails on main at {}", &main[..12]);
+    assert!(v["notes"].to_string().contains(&said), "{v}");
+    assert!(away.path().join("base/deps/.git").is_dir());
+    assert!(gone(&repo, "feature").contains("as it did before this change"));
+    repo.write("web/a.txt", b"good, and more\n");
+    repo.commit("web, again");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!(
+        (code, standing(&v, "web")),
+        (1, "failed"),
+        "another change: {v}"
+    );
+    away.write("base/web/stray.txt", b"left over\n");
+    let (code, v) = json(&repo, &["check", "--before", "web"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed_before"), "{v}");
+    assert!(!away.path().join("base/web/stray.txt").exists());
+}
+
+#[test]
+fn a_check_main_passes_stays_the_changes_failure() {
+    let away = Repo::empty();
+    let good = r#"["git", "grep", "-q", "good", "--", "web/a.txt"]"#;
+    let (_origin, repo) = before_clone(good, &away);
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    assert!(
+        v["notes"]
+            .to_string()
+            .contains("give the check `before_env`"),
+        "{v}"
+    );
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("so the failure is this change's"), "{said}");
+    assert!(!said.contains("--before"), "{said}");
+}
+
+#[test]
+fn a_path_jtac_did_not_make_is_never_cleaned() {
+    let away = Repo::empty();
+    let nope = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;
+    let (_origin, repo) = before_clone(nope, &away);
+    let base = away
+        .path()
+        .join("base")
+        .to_string_lossy()
+        .replace('\\', "/");
+    repo.git(&["worktree", "add", "-q", "--detach", &base, "origin/main"]);
+    let mine = away.write("base/mine.txt", b"keep\n");
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "web", "--before"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(
+        v["error"]["what"]
+            .as_str()
+            .unwrap()
+            .contains("jtac did not make it"),
+        "{v}"
+    );
+    assert!(mine.is_file());
+}
+
+#[test]
+fn an_install_that_fails_or_makes_nothing_on_main_runs_no_check_there() {
+    let nope = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;
+    let rows = [
+        ("[\"git\", \"nope\"]", "exited 1"),
+        (
+            "[\"git\", \"--version\"]",
+            "ran, and `deps` is not in this work tree",
+        ),
+    ];
+    for (run, said) in rows {
+        let away = Repo::empty();
+        let install = format!("[install]\nrun = {run}\nmakes = [\"deps\"]\n");
+        let (_origin, repo) = install_clone(nope, &install, &away);
+        repo.write("web/a.txt", b"good, again\n");
+        repo.commit("web");
+        let (code, v) = json(&repo, &["check", "--before"]);
+        assert_eq!(code, 2, "{v}");
+        let what = v["error"]["what"].as_str().unwrap();
+        assert!(
+            what.starts_with("no check ran on main") && what.contains(said),
+            "{v}"
+        );
+    }
+}
+
+/// `before_env` fills `{base}` and `{head}`; an uncommitted change gets a commit of its own.
+#[cfg(unix)]
+#[test]
+fn before_env_hands_main_the_base_and_the_change() {
+    let away = Repo::empty();
+    let both = r#"["sh", "-c", "git merge-base --is-ancestor \"$B\" \"$H\" && ! git diff --quiet \"$B\" \"$H\" -- web"]"#;
+    let (_origin, repo) = before_clone(both, &away);
+    let policy = std::fs::read_to_string(repo.path().join(".git/jtac/policy.toml")).unwrap();
+    let policy = policy.replace(
+        "reads =",
+        "before_env = { B = \"{base}\", H = \"{head}\" }\nreads =",
+    );
+    repo.write(".git/jtac/policy.toml", policy.as_bytes());
+    repo.write("web/a.txt", b"good, again\n");
+    let (code, v) = json(&repo, &["check", "--before", "web"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let notes = v["notes"].to_string();
+    assert!(
+        notes.contains("`web` passes on main at") && !notes.contains("before_env"),
+        "{v}"
     );
 }
 
@@ -528,6 +678,9 @@ fn a_policy_in_a_commit_outranks_the_clones_own() {
         "{}",
         r.stderr
     );
+    let r = jtac(&repo, &["check", "--before"]);
+    let refused = "`jtac check --before` is for a clone with a gate of its own";
+    assert!(r.code == 2 && r.stderr.contains(refused), "{}", r.stderr);
 }
 
 #[test]

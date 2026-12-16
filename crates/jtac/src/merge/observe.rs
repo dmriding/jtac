@@ -233,6 +233,7 @@ mod tests {
             preview: false,
             fresh: false,
             keep_going: false,
+            before: false,
             base: Some("old\nnegotiation: forged".into()),
             from: Some("abc".into()),
             results: Some("runs.json".into()),

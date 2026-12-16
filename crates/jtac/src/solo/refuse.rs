@@ -183,6 +183,50 @@ pub fn fence(why: &Refuse, tip: Option<&Head>, r: &Ref, policy: &Path) -> Refusa
     }
 }
 
+/// `jtac check --before` where origin holds none of this history.
+pub fn no_main() -> Refusal {
+    Refusal::new(
+        "there is no commit of origin's default branch to run a check on: origin holds none of \
+         this history.",
+        "A check run on main says whether it fails without the change; here all of it is the \
+         change.",
+        "Fix what `jtac check` reports. Once origin's default branch holds a commit of this \
+         history, `jtac check --before <id>` has one to run on.",
+    )
+}
+
+/// The path for main's work tree holds something jtac did not make.
+pub fn not_side(path: &Path) -> Refusal {
+    Refusal::new(
+        format!("{} is there, and jtac did not make it.", at(path)),
+        "jtac resets and cleans the tree it runs main in, so it only takes one it made.",
+        format!(
+            "Move {} aside, or name another path: `git config jtac.beforetree <dir>`; then \
+             `jtac check --before` again.",
+            at(path)
+        ),
+    )
+}
+
+/// The install did not leave main's work tree ready for a check.
+pub fn side_install(run: &str, side: &Path, why: &str) -> Refusal {
+    Refusal::new(
+        format!(
+            "no check ran on main: `{}` in {} {why}.",
+            plain(run),
+            at(side)
+        ),
+        "A check run on main without its install fails for want of it, and that failure would \
+         be taken for main's.",
+        format!(
+            "Run `{}` in {} to see why and fix it, or fix `[install]` in this clone's policy; \
+             then `jtac check --before` again.",
+            plain(run),
+            at(side)
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +257,9 @@ mod tests {
             no_secret("0123456789ab:a.py:1"),
             a_persons("a.py:1", "CLAUDECODE"),
             not_own("because"),
+            no_main(),
+            not_side(path),
+            side_install("npm ci", path, "exited 1"),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),
             no_default(&Unnamed::Remote(None)),

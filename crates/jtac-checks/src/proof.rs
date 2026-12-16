@@ -23,6 +23,10 @@ pub struct ProofKey {
     pub env: BTreeMap<String, String>,
     /// The files it read.
     pub files: Files,
+    /// For a run on main's commit, the files of the change it ran for: it counts for that
+    /// change alone. Left out of every other key, so their names stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Files>,
 }
 
 impl ProofKey {
@@ -32,6 +36,20 @@ impl ProofKey {
             argv: spec.argv.clone(),
             env: spec.env.clone(),
             files,
+            change: None,
+        }
+    }
+
+    /// The key of `spec` run on main's `files` for the change that reads `change`: `env` with
+    /// `before_env` over it, unfilled, since the files already name base and change.
+    pub fn before(spec: &Spec, files: Files, change: Files) -> Self {
+        let mut env = spec.env.clone();
+        env.extend(spec.before_env.clone());
+        Self {
+            argv: spec.argv.clone(),
+            env,
+            files,
+            change: Some(change),
         }
     }
 
@@ -98,6 +116,7 @@ mod tests {
             argv: vec!["x".into()],
             timeout: std::time::Duration::from_secs(1),
             env: BTreeMap::new(),
+            before_env: BTreeMap::new(),
         };
         let nothing = Capture {
             sha: Sha256Digest::of(b""),
@@ -156,7 +175,13 @@ mod tests {
                 files: Files::Read(Sha256Digest::of(b"edited")),
                 ..p.key.clone()
             },
+            ProofKey {
+                change: Some(p.key.files),
+                ..p.key.clone()
+            },
         ];
+        let bytes = jtac_core::canonical_bytes(&p.key).unwrap();
+        assert!(!String::from_utf8(bytes).unwrap().contains("change"));
         for (tool, want) in [("1.0", true), ("", true), ("2.0", false)] {
             assert_eq!(p.stands(&p.key, tool, p.ts), want, "{tool}");
         }

@@ -36,6 +36,9 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     if let Some(solo) = Solo::open(&repo, &store, &[&head])? {
         return solo.check(a, &head);
     }
+    if a.before {
+        return Err(Refusal::before());
+    }
     if let Some(id) = a.checks.first() {
         return Err(Refusal::one_check(id));
     }

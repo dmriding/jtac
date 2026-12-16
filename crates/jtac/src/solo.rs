@@ -2,6 +2,7 @@
 //! policy.toml`, where no commit holds one. It reads no key, signs nothing and writes no ref,
 //! so nothing of it can leave this machine.
 
+mod before;
 mod ledger;
 mod out;
 mod push;
@@ -60,6 +61,8 @@ struct Row {
     spec: Option<Spec>,
     /// The last run on these files.
     proof: Option<Proof>,
+    /// The run on main's commit for this change, where `jtac check --before` made one.
+    main: Option<Proof>,
     /// The change leaves what it reads as it was: it ran because it was named.
     same: bool,
 }
@@ -268,8 +271,8 @@ impl<'a> Solo<'a> {
         for (id, check) in wanted {
             let spec = runs.remove(id);
             let mut same = false;
-            let (standing, proof) = match &spec {
-                None => (Standing::Elsewhere, None),
+            let (standing, proof, main) = match &spec {
+                None => (Standing::Elsewhere, None, None),
                 Some(spec) => {
                     let (before, _) = files(reads, id, base, &was);
                     let (after, dead) = files(reads, id, tree, &is);
@@ -278,7 +281,7 @@ impl<'a> Solo<'a> {
                     );
                     same = before == after;
                     match same && !named(id) {
-                        true => (Standing::Untouched, None),
+                        true => (Standing::Untouched, None, None),
                         false => self.standing(spec, before, after)?,
                     }
                 }
@@ -291,36 +294,41 @@ impl<'a> Solo<'a> {
                 },
                 spec,
                 proof,
+                main,
                 same,
             });
         }
         Ok(rows)
     }
 
+    /// Where `spec` stands on `after`, its last run there, and its run on main's commit for
+    /// this change. A failure main's commit shares, on its own files or in a run for this
+    /// change, is not this change's.
     fn standing(
         &self,
         spec: &Spec,
         before: Files,
         after: Files,
-    ) -> Result<(Standing, Option<Proof>), Refusal> {
+    ) -> Result<(Standing, Option<Proof>, Option<Proof>), Refusal> {
         let now = now()?;
         let version = tool_version(spec, &self.ctx);
-        let on = |files| {
-            let key = ProofKey::of(spec, files);
-            (self.store.proof(&key)).filter(|p| p.stands(&key, &version, now))
-        };
+        let kept =
+            |key: ProofKey| (self.store.proof(&key)).filter(|p| p.stands(&key, &version, now));
         let failed = |p: &Proof| matches!(p.body.outcome, Outcome::Fail | Outcome::Error);
-        let proof = on(after);
+        let proof = kept(ProofKey::of(spec, after));
+        let main = kept(ProofKey::before(spec, before, after));
+        let shared = || {
+            main.as_ref().is_some_and(failed)
+                || kept(ProofKey::of(spec, before)).is_some_and(|p| failed(&p))
+        };
         let standing = match &proof {
             None => Standing::Unproved,
             Some(p) if p.body.outcome == Outcome::Pass => Standing::Passed,
             Some(p) if !failed(p) => Standing::Elsewhere,
-            Some(_) if before != after && on(before).is_some_and(|p| failed(&p)) => {
-                Standing::FailedBefore
-            }
+            Some(_) if before != after && shared() => Standing::FailedBefore,
             Some(_) => Standing::Failed,
         };
-        Ok((standing, proof))
+        Ok((standing, proof, main))
     }
 
     /// Judge `tree`, `tip`'s own or what is on disk over it.

@@ -45,6 +45,11 @@ impl Solo<'_> {
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
         let mut notes = Vec::new();
         let (ran, missing, disk) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
+        if a.before {
+            let after = self.on_disk()?;
+            let rows = self.rows(span.tree, after.tree, &a.checks, &mut Vec::new())?;
+            self.before(head, &span, &rows, &after, !a.checks.is_empty(), &mut notes)?;
+        }
         let ask = self.ask(&a.checks)?;
         let mut j = self.judge(head, disk, &ask)?;
         let commit = head.commit.hex();

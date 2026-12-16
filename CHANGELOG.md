@@ -47,6 +47,11 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   runs: under the clone's own gate `jtac check` refuses and the push names the install, and
   the team gate, the pull request job and the merge job refuse. `jtac init --solo` writes the
   install a JavaScript lockfile implies.
+- (0.2.55) Under a clone's own gate, `jtac check --before [id]...` runs each check named, or
+  each that failed on this change, on origin's default branch too, in a work tree beside the
+  clone that jtac installs and keeps; a failure there lets the push through, for this change
+  alone (`DESIGN.md` section 11.11). A check's `before_env` hands that run `{base}` and
+  `{head}` (section 10.4).
 
 ### Changed
 
