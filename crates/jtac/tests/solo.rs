@@ -344,7 +344,12 @@ fn before_clone(run: &str, away: &Repo) -> (Repo, Repo) {
 
 fn install_clone(run: &str, install: &str, away: &Repo) -> (Repo, Repo) {
     let policy = format!("version = 3\n[checks.web]\nrun = {run}\nreads = [\"web/**\"]\n{install}");
-    let (origin, repo) = clone_with(&policy);
+    away_clone(&policy, away)
+}
+
+/// A clone under `policy`, `--before` pointed into `away`.
+fn away_clone(policy: &str, away: &Repo) -> (Repo, Repo) {
+    let (origin, repo) = clone_with(policy);
     std::fs::create_dir(repo.path().join("deps")).unwrap();
     let side = away
         .path()
@@ -538,6 +543,81 @@ fn a_run_on_main_cut_short_lets_nothing_through() {
     repo.git(&["switch", "-q", "feature"]);
     let (code, v) = json(&repo, &["check"]);
     assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+}
+
+/// A run on the change that did not run to its end is no failure main shares, however main's
+/// run of it ends.
+#[cfg(unix)]
+#[test]
+fn a_run_cut_short_on_the_change_is_no_failure_main_shares() {
+    let away = Repo::empty();
+    let (origin, repo) = before_clone(r#"["web/t.sh"]"#, &away);
+    let seed = Repo::clone_of(&origin);
+    script(&seed, "web/t.sh", "exit 1");
+    seed.commit("t");
+    seed.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    repo.git(&["fetch", "-q"]);
+    repo.git(&["reset", "-q", "--hard", "origin/main"]);
+    repo.remove("web/t.sh");
+    repo.commit("no t");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    assert!(
+        v["notes"].to_string().contains("`web` fails on main at"),
+        "{v}"
+    );
+    let said = stopped(&repo, "feature");
+    assert!(
+        said.contains("but here it did not run to its end"),
+        "{said}"
+    );
+}
+
+/// What a check writes in main's tree, a tracked file, a new one, an ignored one or another
+/// commit, is gone before the next check runs there.
+#[cfg(unix)]
+#[test]
+fn a_check_that_writes_in_mains_tree_leaves_nothing_for_the_next() {
+    let rows = [
+        "echo bad >> web/a.txt",
+        "git checkout -q --detach \"$H\"",
+        "echo x > web/new.txt",
+        "echo x > web/x.profraw",
+    ];
+    let reads = "! grep -q bad web/a.txt && test ! -e web/new.txt && test ! -e web/x.profraw";
+    for act in rows {
+        let shell = format!("[ -z \"$H\" ] || {act}; exit 1").replace('"', "\\\"");
+        let policy = format!(
+            "version = 3\n[checks.a]\nrun = [\"sh\", \"-c\", \"{shell}\"]\n\
+             before_env = {{ H = \"{{head}}\" }}\nreads = [\"web/**\"]\n\
+             [checks.b]\nrun = [\"sh\", \"-c\", \"{reads}\"]\n\
+             reads = [\"web/**\"]\n{DEPS}"
+        );
+        let away = Repo::empty();
+        let (_origin, repo) = away_clone(&policy, &away);
+        repo.write("web/a.txt", b"good, bad\n");
+        repo.commit("web");
+        let (code, v) = json(&repo, &["check", "--before", "--keep-going"]);
+        assert_eq!((code, standing(&v, "b")), (1, "failed"), "{act}: {v}");
+        let said = "`b` passes on main at";
+        assert!(v["notes"].to_string().contains(said), "{act}: {v}");
+    }
+}
+
+/// An install that moves main's tree to another commit leaves no check run there.
+#[cfg(unix)]
+#[test]
+fn an_install_that_moves_mains_tree_shows_nothing_of_main() {
+    let away = Repo::empty();
+    let moves = "git init -q deps && git commit -q --allow-empty -m moved";
+    let install = format!("[install]\nrun = [\"sh\", \"-c\", \"{moves}\"]\nmakes = [\"deps\"]\n");
+    let (_origin, repo) = install_clone(NOPE, &install, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let said = "`web` shows nothing of main: the tree there is at another commit";
+    assert!(v["notes"].to_string().contains(said), "{v}");
 }
 
 /// What main's tree does not hold as main has it, here outside its sparse checkout, is read

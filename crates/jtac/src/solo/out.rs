@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use jtac_checks::diff::{Finding, Rule};
 use jtac_checks::git::quoted;
-use jtac_core::{GitOid, Sha256Digest};
+use jtac_core::{GitOid, Outcome, Sha256Digest};
 use jtac_gate::solo::{Standing, Stop};
 use jtac_store::Store;
 use serde::Serialize;
@@ -197,14 +197,20 @@ fn failed(row: &Row, j: &Judged, store: &Store) -> StopOut {
             output: Vec::new(),
         };
     }
-    let before = match (&j.span.commit, &row.main) {
+    let main = row.main.as_ref().map(|p| p.body.outcome);
+    let before = match (&j.span.commit, main) {
         (Some(base), None) => format!(
             " If it fails on main too, `jtac check --before {id}` runs it there, at {}, and jtac \
              lets it through.",
             &base[..12]
         ),
-        (Some(base), Some(_)) => format!(
+        (Some(base), Some(Outcome::Pass)) => format!(
             " It passes on main at {}, so the failure is this change's.",
+            &base[..12]
+        ),
+        (Some(base), Some(_)) => format!(
+            " It fails on main at {} too, but here it did not run to its end: a timeout, a \
+             signal or a program that did not start is this change's.",
             &base[..12]
         ),
         (None, _) => String::new(),

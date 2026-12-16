@@ -29,8 +29,10 @@ const TAIL: usize = 5;
 
 impl Solo<'_> {
     /// Run the checks named, or each that failed on this change, on main's commit; what each
-    /// came to is a note, and the verdict that follows reads it. Only a run to its end, on
-    /// every file it reads as main has it, is kept as main's.
+    /// came to is a note, and the verdict that follows reads it. Each runs in main's tree made
+    /// anew, so nothing a check before it wrote is read as main's
+    /// (`a_check_that_writes_in_mains_tree_leaves_nothing_for_the_next`); only a run to its
+    /// end, on every file it reads as main has it, is kept.
     pub(super) fn before(
         &self,
         head: &Head,
@@ -53,14 +55,6 @@ impl Solo<'_> {
         };
         let common = self.common()?;
         let _turn = turn(&common)?;
-        let ctx = Context {
-            cwd: self.side(base, &common)?,
-            capture_cap: CAPTURE_CAP,
-        };
-        let held = OnDisk {
-            tree: span.tree,
-            absent: unheld(&ctx.cwd).map_err(git)?,
-        };
         let scoped = due
             .iter()
             .any(|s| s.before_env.values().any(|v| v.contains("{head}")));
@@ -72,12 +66,11 @@ impl Solo<'_> {
         let (was, is) = (self.listing(span.tree)?, self.listing(here.tree)?);
         for spec in due {
             let id = plain(&spec.id);
-            let lacks = self.missing(&spec.id, &held)?;
-            if !lacks.is_empty() {
-                let why = format!(
-                    "it reads {}, which the tree there does not hold as main has it",
-                    some(&lacks)
-                );
+            let ctx = Context {
+                cwd: self.side(base, &common)?,
+                capture_cap: CAPTURE_CAP,
+            };
+            if let Some(why) = self.unlike(&ctx.cwd, base, span.tree, &spec.id)? {
                 notes.push(format!("`{id}` shows nothing of main: {why}"));
                 continue;
             }
@@ -114,6 +107,32 @@ impl Solo<'_> {
         Ok(())
     }
 
+    /// Why the tree at `side` cannot show check `id` main's commit `base`, if it cannot: the
+    /// install moved it to another commit or wrote what `id` reads, or sparse checkout or a
+    /// submodule leaves it short (`a_file_mains_install_edits_shows_nothing_of_main`).
+    fn unlike(
+        &self,
+        side: &Path,
+        base: &str,
+        tree: GitOid,
+        id: &str,
+    ) -> Result<Option<String>, Refusal> {
+        if text(&git_in(side, &["rev-parse", "HEAD"], &[]).map_err(git)?) != base {
+            return Ok(Some("the tree there is at another commit".to_owned()));
+        }
+        let held = OnDisk {
+            tree,
+            absent: unheld(side).map_err(git)?,
+        };
+        let lacks = self.missing(id, &held)?;
+        Ok((!lacks.is_empty()).then(|| {
+            format!(
+                "it reads {}, which the tree there does not hold as main has it",
+                some(&lacks)
+            )
+        }))
+    }
+
     /// This clone's git dir, which every work tree of it shares.
     fn common(&self) -> Result<PathBuf, Refusal> {
         let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -121,9 +140,9 @@ impl Solo<'_> {
         Ok(PathBuf::from(text(&out)))
     }
 
-    /// The work tree main's commit `base` runs in: added to the clone at `common` the first
-    /// time, else reset and cleaned of all but what the install makes; then installed. No git
-    /// it runs takes a repository from the environment.
+    /// The work tree main's commit `base` runs in, made anew for each check: added to the
+    /// clone at `common` the first time, else reset and cleaned of all but what the install
+    /// makes; then installed. No git it runs takes a repository from the environment.
     fn side(&self, base: &str, common: &Path) -> Result<PathBuf, Refusal> {
         let g = |dir: &Path, args: &[&str]| git_in(dir, args, &[]).map_err(git);
         let path = match repo::config(self.repo, "jtac.beforetree").map_err(git)? {
