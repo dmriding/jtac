@@ -412,6 +412,136 @@ fn a_check_main_passes_stays_the_changes_failure() {
 }
 
 #[test]
+fn a_check_that_keeps_failing_here_names_before_until_main_answers() {
+    let away = Repo::empty();
+    let good = r#"["git", "grep", "-q", "good", "--", "web/a.txt"]"#;
+    let (_origin, repo) = before_clone(good, &away);
+    let stop = |v: &Value, part: &str| v["stops"][0][part].as_str().unwrap().to_owned();
+    let named = |v: &Value| stop(v, "what").contains("keeps failing");
+    repo.write("web/a.txt", b"bad\n");
+    for _ in 0..2 {
+        let (code, v) = json(&repo, &["check"]);
+        assert_eq!((code, kinds(&v)), (1, vec!["failed"]), "{v}");
+        assert!(!named(&v), "one version of its files: {v}");
+    }
+    repo.commit("one");
+    let (_, v) = json(&repo, &["check"]);
+    assert!(!named(&v), "another commit, the same files: {v}");
+    repo.write("web/a.txt", b"worse\n");
+    repo.commit("two");
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, kinds(&v)), (1, vec!["failed"]), "{v}");
+    let said = ", and keeps failing here: its last 4 runs, on 2 versions of the files it reads";
+    assert!(stop(&v, "what").ends_with(said), "{v}");
+    let first = "Before you change code for it, run `jtac check --before web`:";
+    assert!(stop(&v, "how").starts_with(first), "{v}");
+    let pushed = stopped(&repo, "feature");
+    assert!(pushed.contains(said), "{pushed}");
+    assert_eq!(json(&repo, &["check", "--before"]).0, 1);
+    let ledger = repo.path().join(".git/jtac/ledger.jsonl");
+    let kept = std::fs::read_to_string(&ledger).unwrap();
+    let (older, last) = kept.rsplit_once('\n').unwrap();
+    let mut line: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(line["main"][0]["outcome"], "pass", "{line}");
+    line.as_object_mut().unwrap().remove("main");
+    std::fs::write(&ledger, format!("{older}\n{line}")).unwrap();
+    let pushed = stopped(&repo, "feature");
+    assert!(
+        pushed.contains("so the failure is this change's"),
+        "{pushed}"
+    );
+    assert!(
+        !pushed.contains("keeps failing"),
+        "main's run for this change answers, on record or not: {pushed}"
+    );
+    std::fs::write(&ledger, &kept).unwrap();
+    for text in ["worse still\n", "worse again\n", "worse yet\n"] {
+        repo.write("web/a.txt", text.as_bytes());
+        repo.commit(text);
+        let (code, v) = json(&repo, &["check"]);
+        assert_eq!(code, 1, "{v}");
+        assert!(
+            stop(&v, "how").starts_with("Run `git grep"),
+            "main answered at this base: {v}"
+        );
+    }
+    let pushed = stopped(&repo, "feature");
+    assert!(!pushed.contains("keeps failing"), "{pushed}");
+}
+
+#[test]
+fn a_check_that_fails_in_two_work_trees_says_how_many() {
+    let (_origin, repo) = cloned();
+    for text in ["bad\n", "worse\n"] {
+        repo.write("web/a.txt", text.as_bytes());
+        assert_eq!(json(&repo, &["check"]).0, 1);
+    }
+    let linked = Repo::empty();
+    let at = linked.path().to_string_lossy().into_owned();
+    repo.git(&["worktree", "add", "-q", "-b", "other", &at]);
+    linked.write("web/a.txt", b"bad here too\n");
+    let (code, v) = json(&linked, &["check"]);
+    assert_eq!(code, 1, "{v}");
+    let said =
+        "its last 3 runs, on 3 versions of the files it reads, in 2 work trees of this clone";
+    assert!(
+        v["stops"][0]["what"].as_str().unwrap().ends_with(said),
+        "{v}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_cut_short_is_not_named_as_one_main_could_let_through() {
+    let away = Repo::empty();
+    let killed = r#"["sh", "-c", "grep -q cut web/a.txt && kill -9 $$; grep -q good web/a.txt"]"#;
+    let (_origin, repo) = before_clone(killed, &away);
+    repo.write("web/a.txt", b"cut\n");
+    repo.commit("cut");
+    assert_eq!(json(&repo, &["check"]).0, 1);
+    for text in ["bad\n", "worse\n", "worse still\n"] {
+        repo.write("web/a.txt", text.as_bytes());
+        assert_eq!(json(&repo, &["check"]).0, 1);
+    }
+    let (_, v) = json(&repo, &["check"]);
+    assert!(v["notes"].to_string().contains("Not committed"), "{v}");
+    let pushed = stopped(&repo, "feature");
+    assert!(
+        pushed.contains("check `web` failed on these files, exit -9"),
+        "{pushed}"
+    );
+    assert!(!pushed.contains("keeps failing"), "{pushed}");
+}
+
+#[test]
+fn a_before_that_shows_nothing_of_main_is_not_asked_for_again() {
+    let away = Repo::empty();
+    let edits = "git init -q deps && echo more >> web/a.txt";
+    let install = format!("[install]\nrun = [\"sh\", \"-c\", \"{edits}\"]\nmakes = [\"deps\"]\n");
+    let good = r#"["git", "grep", "-q", "good", "--", "web/a.txt"]"#;
+    let (_origin, repo) = install_clone(good, &install, &away);
+    let how = |v: &Value| v["stops"][0]["how"].as_str().unwrap().to_owned();
+    let mut v = Value::Null;
+    for text in ["bad\n", "worse\n", "worse still\n"] {
+        repo.write("web/a.txt", text.as_bytes());
+        repo.commit(text);
+        v = json(&repo, &["check"]).1;
+    }
+    assert!(how(&v).starts_with("Before you change code"), "{v}");
+    let (code, v) = json(&repo, &["check", "--before", "web"]);
+    assert_eq!(code, 1, "{v}");
+    assert!(
+        v["notes"].to_string().contains("shows nothing of main"),
+        "{v}"
+    );
+    assert!(how(&v).starts_with("Run `git grep"), "it was asked: {v}");
+    repo.write("web/a.txt", b"bad again\n");
+    repo.commit("four");
+    let (_, v) = json(&repo, &["check"]);
+    assert!(how(&v).starts_with("Run `git grep"), "it was asked: {v}");
+}
+
+#[test]
 fn a_path_jtac_did_not_make_is_never_cleaned() {
     let away = Repo::empty();
     let nope = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;

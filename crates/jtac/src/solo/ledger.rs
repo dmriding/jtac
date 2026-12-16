@@ -1,6 +1,7 @@
 //! The clone's record (DESIGN.md section 11.11), `<git common dir>/jtac/ledger.jsonl`: one
 //! line for each push judged, each run of checks and each reason given. It says what happened
-//! and scores no one, and it is read back for the reasons and the order checks run in.
+//! and scores no one, and it is read back for the reasons, the order checks run in and the
+//! checks that keep failing.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -9,6 +10,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 
 use jtac_checks::diff::{Finding, Rule};
+use jtac_checks::{Files, Spec};
 use jtac_core::{Outcome, Sha256Digest, Ts};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,21 @@ const DAY: i64 = 86_400;
 
 /// How many days a reason holds: the same finding on a branch name used again is a new call.
 const REASON_DAYS: i64 = 30;
+
+/// Runs in a row, and the versions of its files they ran on, that make a failure one that
+/// keeps failing here.
+const RUNS: usize = 3;
+const VERSIONS: usize = 2;
+
+/// A check's last runs in the clone, every one failed to its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Streak {
+    pub runs: usize,
+    /// The versions of the files it reads that they ran on.
+    pub versions: usize,
+    /// The work trees they ran in.
+    pub trees: usize,
+}
 
 /// One line.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +85,12 @@ pub enum What {
         commit: String,
         pass: bool,
         ran: Vec<Run>,
+        /// What `--before` came to on main's commit: `skipped` where it showed nothing there.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        main: Vec<Run>,
+        /// That commit, where `main` holds a run.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     /// A reason `jtac because` was given.
     Because {
@@ -84,6 +107,25 @@ pub struct Run {
     pub id: String,
     pub outcome: Outcome,
     pub ms: u64,
+    /// The check as the policy runs it, here and on main, by digest: an edit makes it another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Sha256Digest>,
+    /// The files it read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Files>,
+}
+
+impl Run {
+    /// A run of `spec` on `files`.
+    pub fn of(spec: &Spec, files: Option<Files>, outcome: Outcome, ms: u64) -> Self {
+        Self {
+            id: spec.id.clone(),
+            outcome,
+            ms,
+            check: jtac_core::canonical_digest(&(&spec.argv, &spec.env, &spec.before_env)).ok(),
+            files,
+        }
+    }
 }
 
 /// A finding someone answers for, without the words of it: a message can quote the line it is
@@ -192,6 +234,33 @@ impl Solo<'_> {
             }
         }
         Ok(last)
+    }
+
+    /// The checks that keep failing here for a change from `base`, with `ran`, then `main`,
+    /// as the newest runs. A record that cannot be read names none: the failure stops the
+    /// push either way.
+    pub fn failing(
+        &self,
+        base: Option<&str>,
+        ran: &[Run],
+        main: &[Run],
+    ) -> BTreeMap<String, Streak> {
+        let entries = self.recorded().map(|(e, _)| e).unwrap_or_default();
+        let mut seen: Vec<Seen> = Vec::new();
+        let mut add = |tree: &str, ran: &[Run], main: &[Run], at: Option<&str>| {
+            seen.extend(ran.iter().map(|r| Seen::Here(r.clone(), tree.to_owned())));
+            seen.extend((main.iter()).map(|r| Seen::Main(r.clone(), at.is_some() && at == base)));
+        };
+        for e in &entries {
+            if let What::Check {
+                ran, main, base, ..
+            } = &e.what
+            {
+                add(&e.worktree, ran, main, base.as_deref());
+            }
+        }
+        add(&self.repo.to_string_lossy(), ran, main, base);
+        keeps_failing(&seen)
     }
 
     /// Every reason that still holds.
@@ -425,6 +494,77 @@ fn failed(outcome: Outcome) -> bool {
     matches!(outcome, Outcome::Fail | Outcome::Error)
 }
 
+/// A run on record.
+enum Seen {
+    /// In the work tree named.
+    Here(Run, String),
+    /// What `--before` came to, and whether at the base the change has now.
+    Main(Run, bool),
+}
+
+/// One check's failures so far, newest first.
+struct Count {
+    check: Option<Sha256Digest>,
+    runs: usize,
+    files: Vec<Files>,
+    trees: BTreeSet<String>,
+}
+
+/// The checks that keep failing in the clone (DESIGN.md section 11.11), from `seen` oldest
+/// first. A run or an answer is of the check only under its newest command. The trap: an
+/// answer of main's at this base, but a failure, ends the naming, or each fix the change tries
+/// is sent to main again (`a_check_that_keeps_failing_here_names_before_until_main_answers`).
+fn keeps_failing(seen: &[Seen]) -> BTreeMap<String, Streak> {
+    let mut open: BTreeMap<&str, Count> = BTreeMap::new();
+    let mut ended = BTreeSet::new();
+    for one in seen.iter().rev() {
+        let (Seen::Here(run, _) | Seen::Main(run, _)) = one;
+        let id = run.id.as_str();
+        if ended.contains(id) {
+            continue;
+        }
+        match one {
+            Seen::Main(run, _) if run.outcome == Outcome::Fail => {}
+            Seen::Main(run, now) => {
+                ended.insert(id);
+                let same = open.get(id).is_none_or(|c| c.check == run.check);
+                if *now && same {
+                    open.remove(id);
+                }
+            }
+            Seen::Here(run, tree) => {
+                let c = open.entry(id).or_insert_with(|| Count {
+                    check: run.check,
+                    runs: 0,
+                    files: Vec::new(),
+                    trees: BTreeSet::new(),
+                });
+                match (run.outcome, run.check, run.files) {
+                    (Outcome::Fail, Some(check), Some(files)) if c.check == Some(check) => {
+                        c.runs += 1;
+                        if !c.files.contains(&files) {
+                            c.files.push(files);
+                        }
+                        c.trees.insert(tree.clone());
+                    }
+                    _ => {
+                        ended.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    let streak = |c: Count| Streak {
+        runs: c.runs,
+        versions: c.files.len(),
+        trees: c.trees.len(),
+    };
+    (open.into_iter())
+        .map(|(id, c)| (id.to_owned(), streak(c)))
+        .filter(|(_, s)| s.runs >= RUNS && s.versions >= VERSIONS)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,6 +623,8 @@ mod tests {
             id: "web".into(),
             outcome,
             ms: 60_500,
+            check: Some(Sha256Digest::of(b"argv")),
+            files: Some(Files::Read(Sha256Digest::of(b"files"))),
         };
         let entries = [
             push(true, &[]),
@@ -491,6 +633,8 @@ mod tests {
                 commit: "abc".into(),
                 pass: false,
                 ran: vec![run(Outcome::Pass), run(Outcome::Fail)],
+                main: vec![run(Outcome::Pass)],
+                base: Some("def".into()),
             }),
             entry(What::Because {
                 branch: "feature".into(),
@@ -502,6 +646,28 @@ mod tests {
             let line = serde_json::to_string(e).unwrap();
             assert_eq!(serde_json::from_str::<Entry>(&line).unwrap(), *e, "{line}");
         }
+        let mut old: serde_json::Value = serde_json::to_value(&entries[2]).unwrap();
+        for field in ["main", "base"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        for run in old["ran"].as_array_mut().unwrap() {
+            run.as_object_mut()
+                .unwrap()
+                .retain(|k, _| ["id", "outcome", "ms"].contains(&k.as_str()));
+        }
+        let line = old.to_string();
+        let What::Check {
+            ran, main, base, ..
+        } = serde_json::from_str::<Entry>(&line).unwrap().what
+        else {
+            panic!("{line}");
+        };
+        let unsaid = (ran[0].check, ran[0].files, main.is_empty(), base);
+        assert_eq!(
+            unsaid,
+            (None, None, true, None),
+            "a line from 0.2.55 reads: {line}"
+        );
         let t = Tally::of(&entries);
         assert_eq!((t.cleared, t.stopped, t.runs, t.failed), (1, 1, 2, 1));
         assert_eq!(
@@ -513,5 +679,112 @@ mod tests {
         assert!(text.contains("2 run in 2m 01s, 1 failed\n"), "{text}");
         assert!(text.contains("1 on a check that failed\n"), "{text}");
         assert!(text.contains("on feature: moved"), "{text}");
+    }
+
+    #[test]
+    fn a_run_is_of_another_check_once_its_command_or_variables_change() {
+        let spec = Spec {
+            id: "web".into(),
+            argv: vec!["make".into()],
+            timeout: std::time::Duration::from_secs(1),
+            env: BTreeMap::new(),
+            before_env: BTreeMap::new(),
+        };
+        let check = |s: &Spec| Run::of(s, None, Outcome::Fail, 0).check;
+        let var = || BTreeMap::from([("BASE".to_owned(), "{base}".to_owned())]);
+        let edits = [
+            Spec {
+                argv: vec!["make".into(), "test".into()],
+                ..spec.clone()
+            },
+            Spec {
+                env: var(),
+                ..spec.clone()
+            },
+            Spec {
+                before_env: var(),
+                ..spec.clone()
+            },
+        ];
+        assert!(check(&spec).is_some());
+        for edit in &edits {
+            assert_ne!(check(&spec), check(edit), "{edit:?}");
+        }
+    }
+
+    /// Each run is `<check><outcome><files><command>/<tree>`, oldest first: `wFa` is `web`
+    /// failed on files `a`, `wFa2` under another command, `wFa0` a line from before commands
+    /// were kept, `wFa/x` in work tree `x`; `aE` an `api` run cut short, `P` a pass. `mP` is
+    /// `web` passing on main at another base, `MP` at this one, `S` showing nothing there.
+    #[test]
+    fn a_check_keeps_failing_after_three_runs_failed_to_their_end_on_two_versions_of_its_files() {
+        let streak = |runs, versions| {
+            Some(Streak {
+                runs,
+                versions,
+                trees: 1,
+            })
+        };
+        let rows = [
+            ("wFa wFa wFb", streak(3, 2)),
+            ("wFa wFa wFa", None),
+            ("wFa wFb", None),
+            ("wFa wPa wFb wFc", None),
+            ("wFa wFb wEc wFc", None),
+            ("wFa wFb wFc wPc", None),
+            ("wFa aPa wFb aEb wFb", streak(3, 2)),
+            ("wPa wFa wFb wFc wFc", streak(4, 3)),
+            ("wFa wFb wFb mP", None),
+            ("wFa wFb mP wFc wFc", None),
+            ("wFa mP wFb wFc wFc", streak(3, 2)),
+            ("wFa MP wFb wFc wFc wFd", None),
+            ("wFa MP wFb2 wFc2 wFd2", streak(3, 3)),
+            ("wFa wFb MS wFc wFd wFd", None),
+            ("wFa wFb mS wFc wFd wFd", streak(3, 2)),
+            ("wFa wFa mF wFb", streak(3, 2)),
+            ("wFa wFb MF wFc", streak(3, 3)),
+            ("wFa2 wFb2 wFc", None),
+            ("wFa wFb2 wFc2 wFd2", streak(3, 3)),
+            ("wFa0 wFb0 wFc", None),
+            (
+                "wFa/x wFb/y wFb/y",
+                Some(Streak {
+                    runs: 3,
+                    versions: 2,
+                    trees: 2,
+                }),
+            ),
+            ("", None),
+        ];
+        for (seq, want) in rows {
+            let seen = |one: &str| {
+                let (one, tree) = one.split_once('/').unwrap_or((one, "t"));
+                let b = one.as_bytes();
+                let outcome = match b[1] {
+                    b'F' => Outcome::Fail,
+                    b'P' => Outcome::Pass,
+                    b'S' => Outcome::Skipped,
+                    _ => Outcome::Error,
+                };
+                let id = if b[0] == b'a' { "api" } else { "web" };
+                let command = one.get(3..).filter(|c| !c.is_empty()).unwrap_or("1");
+                let run = Run {
+                    id: id.into(),
+                    outcome,
+                    ms: 1,
+                    check: (command != "0").then(|| Sha256Digest::of(command.as_bytes())),
+                    files: one
+                        .get(2..3)
+                        .map(|f| Files::Read(Sha256Digest::of(f.as_bytes()))),
+                };
+                match b[0] {
+                    b'm' | b'M' => Seen::Main(run, b[0] == b'M'),
+                    _ => Seen::Here(run, tree.to_owned()),
+                }
+            };
+            let got = keeps_failing(&seq.split_whitespace().map(seen).collect::<Vec<_>>());
+            assert_eq!(got.get("web").copied(), want, "{seq}");
+            assert!(!got.contains_key("api"), "{seq}");
+        }
     }
 }

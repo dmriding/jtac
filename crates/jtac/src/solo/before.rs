@@ -15,6 +15,7 @@ use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
 use jtac_store::{OnDisk, unheld};
 
+use super::ledger::Run;
 use super::run::some;
 use super::{Row, Solo, Span, git, now, refuse};
 use crate::output::plain;
@@ -34,7 +35,8 @@ impl Solo<'_> {
     /// came to is a note, and the verdict that follows reads it. Each runs in main's tree made
     /// anew, so nothing a check before it wrote is read as main's
     /// (`a_check_that_writes_in_mains_tree_leaves_nothing_for_the_next`); only a run to its
-    /// end, on every file it reads as main has it, is kept.
+    /// end, on every file it reads as main has it, is kept. What each came to is returned for
+    /// the ledger, `skipped` where it showed nothing of main.
     pub(super) fn before(
         &self,
         head: &Head,
@@ -43,14 +45,14 @@ impl Solo<'_> {
         here: &OnDisk,
         named: bool,
         notes: &mut Vec<String>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Vec<Run>, Refusal> {
         let failed = |r: &&Row| named || (r.check.standing == Standing::Failed && !r.same);
         let due: Vec<&Spec> = (rows.iter().filter(failed))
             .filter_map(|r| r.spec.as_ref())
             .collect();
         if due.is_empty() {
             notes.push("no check failed on this change, so none ran on main".to_owned());
-            return Ok(());
+            return Ok(Vec::new());
         }
         let Some(base) = &span.commit else {
             return Err(refuse::no_main());
@@ -66,6 +68,8 @@ impl Solo<'_> {
         };
         let reads = &self.loaded.matchers.reads;
         let (was, is) = (self.listing(span.tree)?, self.listing(here.tree)?);
+        let mut kept = Vec::new();
+        let nothing = |spec: &Spec| Run::of(spec, None, Outcome::Skipped, 0);
         for (n, spec) in due.iter().enumerate() {
             let id = plain(&spec.id);
             let cwd = match self.side(base, &common) {
@@ -77,7 +81,8 @@ impl Solo<'_> {
                     let why = e.what.trim_end_matches(['.', '\n']);
                     let show = if rest.len() == 1 { "shows" } else { "show" };
                     notes.push(format!("{} {show} nothing of main: {why}", rest.join(", ")));
-                    return Ok(());
+                    kept.extend(due[n..].iter().map(|s| nothing(s)));
+                    return Ok(kept);
                 }
                 Err(e) => return Err(e),
             };
@@ -87,6 +92,7 @@ impl Solo<'_> {
             };
             if let Some(why) = self.unlike(&ctx.cwd, base, span.tree, &spec.id)? {
                 notes.push(format!("`{id}` shows nothing of main: {why}"));
+                kept.push(nothing(spec));
                 continue;
             }
             let ran = run_reaped(&spec.before(base, &change), &ctx);
@@ -94,6 +100,7 @@ impl Solo<'_> {
                 Ok(came) => came,
                 Err(why) => {
                     notes.push(format!("`{id}` shows nothing of main: {why}"));
+                    kept.push(nothing(spec));
                     continue;
                 }
             };
@@ -118,8 +125,14 @@ impl Solo<'_> {
                 ts: now()?,
             };
             self.store.put_proof(&proof).map_err(Refusal::store)?;
+            kept.push(Run::of(
+                spec,
+                None,
+                proof.body.outcome,
+                proof.body.duration_ms,
+            ));
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// Why the tree at `side` cannot show check `id` main's commit `base`, if it cannot: the
