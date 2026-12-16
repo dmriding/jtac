@@ -246,9 +246,10 @@ fn the_pull_request_job_runs_no_check_where_the_install_has_not_run() {
     let v: Value = serde_json::from_str(&ran.stderr).unwrap();
     let how = v["error"]["how"].as_str().unwrap();
     assert!(
-        how.ends_with("In a CI job, run it in a step before jtac's."),
+        how.contains("then this jtac command again; in a CI job, that is a step before jtac's."),
         "{v}"
     );
+    assert!(!how.contains("`jtac check`"), "{v}");
     std::fs::create_dir(repo.path().join("deps")).unwrap();
     let (code, v) = ci(&repo);
     assert_eq!(

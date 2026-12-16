@@ -42,22 +42,24 @@ impl Uninstalled {
         )
     }
 
-    /// The next step on this machine. A path made by hand is the predictable dodge.
-    pub fn how(&self) -> String {
+    /// The next step; `ci` where the gate can be a CI job's step, so the command to run again
+    /// is the caller's (`the_pull_request_job_runs_no_check_where_the_install_has_not_run`). A
+    /// path made by hand is the predictable dodge.
+    pub fn how(&self, ci: bool) -> String {
+        let then = match ci {
+            true => "this jtac command again; in a CI job, that is a step before jtac's",
+            false => "`jtac check`",
+        };
         format!(
-            "Run `{}` in this work tree, then `jtac check`. Not `mkdir`: a path made by hand \
-             only hides that the install never ran.",
+            "Run `{}` in this work tree, then {then}. Not a path made by hand: it only hides \
+             that the install never ran.",
             plain(&self.run)
         )
     }
 
-    /// The refusal to run checks here; `ci` where the gate can be a CI job's step.
+    /// The refusal to run checks here.
     pub fn refusal(&self, ci: bool) -> Refusal {
-        let mut how = self.how();
-        if ci {
-            how.push_str(" In a CI job, run it in a step before jtac's.");
-        }
-        Refusal::new(format!("no check ran: {}.", self.what()), WHY, how)
+        Refusal::new(format!("no check ran: {}.", self.what()), WHY, self.how(ci))
     }
 }
 
@@ -107,7 +109,7 @@ mod tests {
         assert!(
             (machine.how).starts_with(
                 "Run `pnpm install --frozen-lockfile` in this work tree, then `jtac check`. \
-                 Not `mkdir`"
+                 Not a path made by hand"
             ),
             "{}",
             machine.how
@@ -115,10 +117,12 @@ mod tests {
         assert!(!machine.how.contains("CI job"), "{}", machine.how);
         let ci = u.refusal(true);
         assert!(
-            ci.how
-                .ends_with("In a CI job, run it in a step before jtac's."),
+            ci.how.contains(
+                "then this jtac command again; in a CI job, that is a step before jtac's."
+            ),
             "{}",
             ci.how
         );
+        assert!(!ci.how.contains("`jtac check`"), "{}", ci.how);
     }
 }

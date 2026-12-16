@@ -259,7 +259,7 @@ fn uninstalled(u: &Uninstalled) -> StopOut {
         kind: "uninstalled",
         what: format!("no check can run: {}", u.what()),
         why: crate::install::WHY.to_owned(),
-        how: u.how(),
+        how: u.how(false),
         output: Vec::new(),
     }
 }

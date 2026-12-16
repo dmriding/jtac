@@ -1536,6 +1536,8 @@ fn a_push_from_a_tree_without_its_install_names_only_it() {
     let said = stopped(&repo, "feature");
     assert!(said.contains("no check can run: `deps`"), "{said}");
     assert!(!said.contains("fix what it reports"), "{said}");
+    let ledger = jtac(&repo, &["ledger"]).stdout;
+    assert!(ledger.contains("an install that had not run"), "{ledger}");
     std::fs::create_dir(&deps).unwrap();
     repo.write("web/a.txt", b"good, again\n");
     repo.commit("web");

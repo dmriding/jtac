@@ -415,6 +415,7 @@ fn of(kind: &str) -> String {
         "failed" => "a check that failed".to_owned(),
         "unproved" => "a check that had not run".to_owned(),
         "unsaid" => "a reason not given".to_owned(),
+        "uninstalled" => "an install that had not run".to_owned(),
         "fence" => "a protected branch".to_owned(),
         other => plain(other),
     }

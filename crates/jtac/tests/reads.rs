@@ -315,7 +315,7 @@ fn the_team_gate_runs_no_check_where_the_install_has_not_run() {
     let how = v["how"].as_str().unwrap();
     assert!(how.starts_with("Run `mkdir deps` in this work tree"), "{v}");
     assert!(
-        how.ends_with("In a CI job, run it in a step before jtac's."),
+        how.contains("then this jtac command again; in a CI job, that is a step before jtac's."),
         "{v}"
     );
     std::fs::create_dir(repo.path().join("deps")).unwrap();
