@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use jtac_checks::git::git;
+use jtac_policy::Install;
 use jtac_store::Store;
 use serde::Serialize;
 
@@ -94,7 +95,8 @@ fn install(repo: &Path, store: &Store, dry: bool) -> Result<Done, Refusal> {
             "Make the checks the ones CI runs: read `.github/workflows`, and in {} give each \
              job that can run here one `[checks.<id>]` with its whole command in `run`, the \
              paths it reads in `reads`, a workflow's `paths:` filter to start from, and what it \
-             sets in `env`. Then run `jtac check`.",
+             sets in `env`; in `[install]`, the install CI runs and a path it makes. Then run \
+             `jtac check`.",
             plain(&slashes(&policy))
         ),
         "To take the hook out: `jtac init --solo --remove`.".to_owned(),
@@ -168,8 +170,12 @@ fn run(repo: &Path, args: &[&str]) -> Result<(), Refusal> {
 
 /// What init would write for the tree, as version 3, so a check can name what it reads.
 fn starter(repo: &Path) -> Result<String, Refusal> {
-    let mut policy = jtac_policy::default_policy(&detect::detect(repo, detect::Again::Init)?);
+    let detected = detect::detect(repo, detect::Again::Init)?;
+    let mut policy = jtac_policy::default_policy(&detected);
     policy.version = 3;
+    let text = |name: &str| std::fs::read_to_string(repo.join(name)).ok();
+    policy.install =
+        (detected.javascript.as_ref()).and_then(|js| Install::for_tree(js.runner, &text));
     Ok(format!(
         "# This clone's own gate: no commit holds it, and nothing of it leaves this machine.\n\
          # The checks are what jtac found in the tree; make them the ones CI runs.\n{}",

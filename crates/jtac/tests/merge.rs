@@ -151,13 +151,19 @@ fn forge() -> Forge {
 /// `signers` false leaves `.jtac/signers` out of the adoption commit: the first pull request
 /// brings it, and the old tip trusts nobody.
 fn forge_with(signers: bool) -> Forge {
-    let origin = Repo::bare(&[]);
-    let dev = Repo::clone_of(&origin);
     let policy = format!(
         "version = 1\n[checks.ok]\nrun = [\"{}\", \"--version\"]\n",
         me()
     );
+    forge_from(&policy, signers)
+}
+
+/// [`forge_with`] under `policy`. The developer's clone has run any install it names.
+fn forge_from(policy: &str, signers: bool) -> Forge {
+    let origin = Repo::bare(&[]);
+    let dev = Repo::clone_of(&origin);
     dev.write(".jtac/policy.toml", policy.as_bytes());
+    std::fs::create_dir(dev.path().join("deps")).unwrap();
     dev.write(".gitignore", b"*.profraw\n");
     dev.write("src/lib.rs", b"#[test]\nfn keeps() {}\nfn a() {}\n");
     let dev_key = key(dev.path(), "dev", "dev@example.com");
@@ -2088,4 +2094,30 @@ fn replay_and_show_read_a_failure_record_and_no_record_stops_either() {
     let what = format!("jtac: {} has no root in this clone.", r.first);
     assert_eq!(ran.code, 2, "{}", ran.stderr);
     assert!(ran.stderr.starts_with(&what), "{}", ran.stderr);
+}
+
+/// The merge job runs no check where the install the policy names has not run in CI's clone:
+/// each would fail for want of it, and the merge would carry the failure.
+#[test]
+fn the_merge_job_runs_no_check_where_the_install_has_not_run() {
+    let policy = format!(
+        "version = 3\n[checks.ok]\nrun = [\"{}\", \"--version\"]\n\
+         [install]\nrun = [\"mkdir\", \"deps\"]\nmakes = [\"deps\"]\n",
+        me()
+    );
+    let f = forge_from(&policy, true);
+    let b = f.feature("b", 1);
+    f.push("origin", "b", true);
+    f.fetch("origin");
+    f.squash("origin/b");
+    let ran = jtac(&f.ci, &["check", "--from", &b[0], "--base", &f.main]);
+    assert_eq!(ran.code, 2, "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stderr.contains("`deps` is not in this work tree"),
+        "{}",
+        ran.stderr
+    );
+    std::fs::create_dir(f.ci.path().join("deps")).unwrap();
+    let (code, v, err) = f.job(&b[0], &f.main);
+    assert_eq!(code, 0, "{v}{err}");
 }

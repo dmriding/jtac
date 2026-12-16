@@ -21,6 +21,7 @@ mod hookfile;
 mod identity;
 mod init;
 mod initout;
+mod install;
 mod judge;
 mod keydir;
 mod ledger;

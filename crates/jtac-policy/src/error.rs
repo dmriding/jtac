@@ -97,6 +97,14 @@ pub enum PolicyError {
         /// Why it is refused.
         detail: String,
     },
+    /// An `[install]` that names no program, no path, or a path that is not one place.
+    #[error("{key} is refused: {detail}")]
+    Install {
+        /// Dotted key, as `install.makes[0]`, with the path where one was given.
+        key: String,
+        /// Why it is refused.
+        detail: String,
+    },
     /// A `ci` check's definition file or job that is not spelled in full.
     #[error("{key} `{value}` is refused: {detail}")]
     CiPin {
@@ -204,13 +212,17 @@ impl PolicyError {
             }
             Self::Newer { .. } => {
                 "An older file keeps its own rules and its hash, so no root written under one \
-                 changes meaning; a check that names its files or its environment is version \
-                 3's. A gate older than 0.2.49 refuses a version 3 file, so every clone's gate \
+                 changes meaning; a check that names its files or its environment, and \
+                 `[install]`, are version 3's. A gate older than 0.2.49 refuses a version 3 file, so every clone's gate \
                  and the pinned action move before the file does."
             }
             Self::Env { .. } => {
                 "A check's variables are part of the policy, so each is spelled so that a diff \
                  shows every byte. A secret is never one: the policy is a file in the tree."
+            }
+            Self::Install { .. } => {
+                "A work tree whose install never ran fails every check for a reason that is \
+                 not the change's; the paths it makes are how jtac tells, on every platform."
             }
             Self::CiPin { .. } => {
                 "A check read from CI is pinned to one definition file and one job by name. \
@@ -275,6 +287,10 @@ impl PolicyError {
                  or take {key} out"
             ),
             Self::Env { key, .. } => format!("fix or take out {key} in {file}"),
+            Self::Install { key, .. } => format!(
+                "fix {key} in {file}: `run` is the argv that installs, `makes` the paths it \
+                 creates, such as node_modules"
+            ),
             Self::CiPin { key, .. } => format!(
                 "fix {key} in {file}: the definition file's path from the repository root \
                  with / between directories, and the job's name as the forge reports it"
@@ -306,6 +322,7 @@ pub(crate) mod tests {
             PolicyError::CiVersion { .. } => "ci_version",
             PolicyError::Newer { .. } => "newer",
             PolicyError::Env { .. } => "env",
+            PolicyError::Install { .. } => "install",
             PolicyError::CiPin { .. } => "ci_pin",
             PolicyError::CiUnprotected { .. } => "ci_unprotected",
         }
@@ -349,6 +366,10 @@ pub(crate) mod tests {
                 key: text("checks.test.env.JTAC_CHECK"),
                 detail: text("jtac sets the JTAC_ names itself"),
             },
+            PolicyError::Install {
+                key: text("install.makes[0] `/node_modules`"),
+                detail: text("a path from the root"),
+            },
             PolicyError::CiPin {
                 key: text("checks.test.ci.job"),
                 value: text(""),
@@ -365,7 +386,7 @@ pub(crate) mod tests {
     fn every_error_variant_renders_three_parts() {
         let samples = samples();
         let variants: std::collections::BTreeSet<_> = samples.iter().map(kind).collect();
-        assert_eq!(variants.len(), 15, "a variant has no sample");
+        assert_eq!(variants.len(), 16, "a variant has no sample");
         for error in &samples {
             let [what, why, how] = error.three_parts();
             assert_eq!(what, error.to_string());

@@ -8,6 +8,7 @@ use crate::check::Source;
 use crate::echo::shown;
 use crate::error::PolicyError;
 use crate::glob::{Matcher, not_a_file};
+use crate::install::{Install, not_a_path};
 use crate::schema::{INTEGRITY_CHECK_ID, JTAC_DIR_GLOB, Policy};
 
 /// Longest check id or tier name, in bytes.
@@ -68,6 +69,10 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
     newer(p.version, !p.files.unchecked.is_empty(), || {
         "[files]".to_owned()
     })?;
+    if let Some(install) = &p.install {
+        newer(p.version, true, || "[install]".to_owned())?;
+        installs(install)?;
+    }
     let i = &p.integrity;
     safe_integer(
         "integrity.max_new_suppressions",
@@ -81,6 +86,32 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
     }
     let protected = p.matchers()?.protected;
     (p.ci_checks()).try_for_each(|(id, pin)| pinned(p.version, id, pin, &protected))
+}
+
+/// An `[install]` that runs something and names where it shows.
+fn installs(install: &Install) -> Result<(), PolicyError> {
+    let refused = |key: String, why: &str| PolicyError::Install {
+        key,
+        detail: why.to_owned(),
+    };
+    if install.run.first().is_none_or(String::is_empty) {
+        return Err(refused("install.run".to_owned(), "it names no program"));
+    }
+    if install.makes.is_empty() {
+        return Err(refused(
+            "install.makes".to_owned(),
+            "it names no path, so no work tree ever shows the install ran",
+        ));
+    }
+    for (i, path) in install.makes.iter().enumerate() {
+        if let Some(why) = not_a_path(path) {
+            return Err(refused(
+                format!("install.makes[{i}] `{}`", shown(path)),
+                why,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A key only version 3 reads, in an older file.
@@ -269,5 +300,39 @@ mod tests {
         for (name, ok) in table {
             assert_eq!(is_name(name), *ok, "{name:?}");
         }
+    }
+
+    #[test]
+    fn install_table() {
+        let file = |version: u32, body: &str| format!("version = {version}\n[install]\n{body}");
+        let good = "run = [\"pnpm\", \"install\"]\nmakes = [\"node_modules\", \".venv\"]";
+        let install = parse(&file(3, good)).unwrap().install.unwrap();
+        assert_eq!(install.makes, ["node_modules", ".venv"]);
+        let rows = [
+            (file(2, good), "[install]"),
+            (file(3, "run = []\nmakes = [\"a\"]"), "install.run"),
+            (file(3, "run = [\"\"]\nmakes = [\"a\"]"), "install.run"),
+            (file(3, "run = [\"x\"]\nmakes = []"), "install.makes"),
+            (
+                file(3, "run = [\"x\"]\nmakes = [\"a\", \"b/../c\"]"),
+                "install.makes[1]",
+            ),
+            (
+                file(3, "run = [\"x\"]\nmakes = [\"/abs\"]"),
+                "install.makes[0]",
+            ),
+        ];
+        for (text, key) in rows {
+            let err = parse(&text).unwrap_err();
+            assert!(err.to_string().starts_with(key), "{text}: {err}");
+            assert!(matches!(
+                err,
+                PolicyError::Newer { .. } | PolicyError::Install { .. }
+            ));
+        }
+        assert!(
+            parse(&file(3, "run = [\"x\"]")).is_err(),
+            "makes is required"
+        );
     }
 }

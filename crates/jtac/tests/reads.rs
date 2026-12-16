@@ -289,3 +289,35 @@ fn a_preview_takes_no_pass_and_leaves_none() {
     assert_eq!(cleared(&repo, CHECK), ["all", "api", "web"]);
     assert_eq!(cleared(&repo, preview), ["all", "api", "web"]);
 }
+
+/// The team gate refuses to run a check where the install its policy names has not run: each
+/// would fail for want of it, and the change would be blamed.
+#[test]
+fn the_team_gate_runs_no_check_where_the_install_has_not_run() {
+    let repo = Repo::init(&[]);
+    let tool = known_tool(&repo);
+    let policy = format!(
+        "version = 3\n[checks.all]\nrun = [\"{tool}\", \"--version\"]\n\
+         [install]\nrun = [\"mkdir\", \"deps\"]\nmakes = [\"deps\"]\n"
+    );
+    repo.write(".jtac/policy.toml", policy.as_bytes());
+    repo.write(".gitignore", b"*.profraw\n");
+    repo.commit("base");
+    keyed(&repo);
+    let out = repo.command(env!("CARGO_BIN_EXE_jtac"), CHECK);
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stderr).unwrap();
+    let v = &v["error"];
+    assert_eq!(
+        v["what"],
+        "no check ran: `deps` is not in this work tree, so the install has not run here."
+    );
+    let how = v["how"].as_str().unwrap();
+    assert!(how.starts_with("Run `mkdir deps` in this work tree"), "{v}");
+    assert!(
+        how.contains("then this jtac command again; in a CI job, that is a step before jtac's."),
+        "{v}"
+    );
+    std::fs::create_dir(repo.path().join("deps")).unwrap();
+    assert_eq!(cleared(&repo, CHECK), ["all"]);
+}

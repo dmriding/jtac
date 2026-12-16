@@ -37,6 +37,9 @@ impl Solo<'_> {
         if let Some(id) = a.checks.iter().find(|id| !known.contains_key(*id)) {
             return Err(refuse::unknown(id, known.keys()));
         }
+        if let Some(u) = crate::install::uninstalled(self.repo, &self.loaded.policy) {
+            return Err(u.refusal(false));
+        }
         let span = self.span(head)?;
         let here = self.on_disk()?;
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;

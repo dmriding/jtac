@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(
             detail,
             "unknown field `\\u{202E}x`, expected one of `version`, `checks`, `files`, `integrity`, \
-             `protected`, `tiers`, `fences`, `scope`"
+             `protected`, `tiers`, `fences`, `scope`, `install`"
         );
     }
 

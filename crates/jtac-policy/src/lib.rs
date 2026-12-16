@@ -11,6 +11,7 @@ pub mod error;
 pub mod facts;
 pub mod glob;
 pub mod hash;
+pub mod install;
 pub mod parse;
 pub mod reads;
 pub mod schema;
@@ -23,6 +24,7 @@ pub use error::PolicyError;
 pub use facts::{Checks, facts};
 pub use glob::{Matcher, Matchers};
 pub use hash::{policy_hash, to_toml};
+pub use install::Install;
 pub use parse::parse;
 pub use reads::Reads;
 pub use schema::{

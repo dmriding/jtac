@@ -8,6 +8,7 @@ use serde::de::Error;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::check::Check;
+use crate::install::Install;
 
 /// A resolved policy: the file as written with every default filled in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +38,10 @@ pub struct Policy {
     /// Where an agent is cleared to work. Never narrows what the gate checks.
     #[serde(default)]
     pub scope: Scope,
+    /// What a work tree runs before its checks can say anything. Left out of the hash when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<Install>,
 }
 
 impl Policy {

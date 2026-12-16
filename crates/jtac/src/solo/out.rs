@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use super::ledger::Run;
 use super::{Judged, Noted, Row, Secret};
+use crate::install::Uninstalled;
 use crate::output::plain;
 use crate::reason::{finding_line, shown};
 use crate::refuse::Refusal;
@@ -111,7 +112,16 @@ pub fn stops(j: &Judged, store: &Store) -> Vec<StopOut> {
         Stop::Unproved(ids) => unproved(ids, j),
         Stop::Unsaid(n) => unsaid(*n, j),
     };
-    let mut stops: Vec<StopOut> = j.stops.iter().map(one).collect();
+    let check = |s: &&Stop| matches!(s, Stop::Failed(_) | Stop::Unproved(_));
+    let (checks, rest): (Vec<&Stop>, Vec<&Stop>) = j.stops.iter().partition(check);
+    let mut stops: Vec<StopOut> = match &j.uninstalled {
+        Some(u) if !checks.is_empty() => {
+            let mut stops = vec![uninstalled(u)];
+            stops.extend(rest.into_iter().map(one));
+            stops
+        }
+        _ => j.stops.iter().map(one).collect(),
+    };
     if !j.here {
         for stop in &mut stops {
             stop.how = format!(
@@ -238,6 +248,18 @@ fn unproved(ids: &[String], j: &Judged) -> StopOut {
                 plain(id)
             ),
         },
+        output: Vec::new(),
+    }
+}
+
+/// Every check stop of a tree without its install, as one: a failure kept for the same files
+/// may be one that install would cure (`a_push_from_a_tree_without_its_install_names_only_it`).
+fn uninstalled(u: &Uninstalled) -> StopOut {
+    StopOut {
+        kind: "uninstalled",
+        what: format!("no check can run: {}", u.what()),
+        why: crate::install::WHY.to_owned(),
+        how: u.how(false),
         output: Vec::new(),
     }
 }

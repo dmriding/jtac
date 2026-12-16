@@ -281,3 +281,23 @@ fn setup_is_refused_where_the_repository_has_a_gate() {
     assert!(err.contains("its own gate runs here"), "{err}");
     assert!(!repo.path().join(".git/jtac/policy.toml").exists());
 }
+
+/// Setup writes the install a JavaScript tree's lockfile implies, the one CI runs, so a work
+/// tree that never ran it is told to rather than failing every check.
+#[test]
+fn setup_writes_the_install_the_lockfile_implies() {
+    let (_origin, repo) = cloned();
+    repo.write("package.json", br#"{"scripts":{"lint":"eslint ."}}"#);
+    repo.write("pnpm-lock.yaml", b"lockfileVersion: '9.0'\n");
+    repo.commit("js");
+    let (code, _, err) = jtac(&repo, &["init", "--solo"]);
+    if !config_hooks(&repo) {
+        assert_eq!(code, 2, "{err}");
+        return;
+    }
+    assert_eq!(code, 0, "{err}");
+    let text = std::fs::read_to_string(repo.path().join(".git/jtac/policy.toml")).unwrap();
+    let install = jtac_policy::parse(&text).unwrap().install.unwrap();
+    assert_eq!(install.run, ["pnpm", "install", "--frozen-lockfile"]);
+    assert_eq!(install.makes, ["node_modules"]);
+}
