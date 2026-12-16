@@ -34,6 +34,10 @@ required = true
 ci = { workflow = ".github/workflows/ci.yml", job = "test-windows" }
 required = true
 
+[checks.rust-test-macos]
+ci = { workflow = ".github/workflows/ci.yml", job = "test-macos" }
+required = true
+
 [checks.rust-doc]
 run = [
     "cargo",
