@@ -177,7 +177,7 @@ impl Solo<'_> {
     /// What check `id` reads that this work tree does not hold: to run it would be to keep
     /// what it came to for files it never saw
     /// (`a_check_that_reads_what_is_not_checked_out_is_not_run`).
-    fn missing(&self, id: &str, here: &OnDisk) -> Result<Vec<String>, Refusal> {
+    pub(super) fn missing(&self, id: &str, here: &OnDisk) -> Result<Vec<String>, Refusal> {
         if here.absent.is_empty() {
             return Ok(Vec::new());
         }
@@ -268,7 +268,7 @@ fn rank(id: &str, last: &BTreeMap<String, Run>) -> (bool, u64) {
     }
 }
 
-fn some(paths: &[String]) -> String {
+pub(super) fn some(paths: &[String]) -> String {
     let shown: Vec<String> = (paths.iter().take(NAMED))
         .map(|p| format!("`{}`", crate::output::plain(p)))
         .collect();

@@ -426,10 +426,181 @@ fn a_path_jtac_did_not_make_is_never_cleaned() {
         v["error"]["what"]
             .as_str()
             .unwrap()
-            .contains("jtac did not make it"),
+            .contains("is no work tree jtac made for this clone"),
         "{v}"
     );
     assert!(mine.is_file());
+}
+
+const NOPE: &str = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;
+
+fn what(v: &Value) -> &str {
+    v["error"]["what"].as_str().unwrap_or_default()
+}
+
+/// Another clone's tree is not this one's to take, and neither is a work tree git still knows
+/// of whose directory is gone.
+#[test]
+fn a_tree_of_another_clone_or_one_git_knows_is_never_taken() {
+    let away = Repo::empty();
+    let (_theirs, other) = before_clone(NOPE, &away);
+    other.write("web/a.txt", b"good, again\n");
+    other.commit("web");
+    assert_eq!(json(&other, &["check", "--before"]).0, 0);
+    let inside = away
+        .path()
+        .join("base/web")
+        .to_string_lossy()
+        .replace('\\', "/");
+    other.git(&["config", "jtac.beforetree", &inside]);
+    let (code, v) = json(&other, &["check", "--before", "web"]);
+    assert_eq!(code, 2, "a directory inside it: {v}");
+    assert!(what(&v).contains("is no work tree jtac made for this clone"));
+    let (_origin, repo) = before_clone(NOPE, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let mine = away.write("base/mine.txt", b"keep\n");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(what(&v).contains("is no work tree jtac made for this clone"));
+    assert!(mine.is_file());
+    let gone = away
+        .path()
+        .join("gone")
+        .to_string_lossy()
+        .replace('\\', "/");
+    repo.git(&["worktree", "add", "-q", "--detach", &gone, "origin/main"]);
+    std::fs::rename(away.path().join("gone"), away.path().join("moved")).unwrap();
+    repo.git(&["config", "jtac.beforetree", &gone]);
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(
+        what(&v).contains("could not be made main's work tree"),
+        "{v}"
+    );
+    assert!(!repo.path().join(".git/worktrees/gone/jtac-before").exists());
+}
+
+/// A `GIT_DIR` in the environment, as a hook has, aims none of main's work at the clone.
+#[test]
+fn a_git_dir_in_the_environment_never_aims_before_at_the_clone() {
+    let away = Repo::empty();
+    let (_origin, repo) = before_clone(NOPE, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    repo.write("web/s.txt", b"staged\n");
+    repo.git(&["add", "web/s.txt"]);
+    let dir = repo.path().join(".git").to_string_lossy().into_owned();
+    for _ in 0..2 {
+        let args = ["check", "--before", "--json"];
+        let out = repo.command_with(env!("CARGO_BIN_EXE_jtac"), &args, &[("GIT_DIR", &dir)]);
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(standing(&v, "web"), "failed_before", "{v}");
+    }
+    assert_eq!(repo.git(&["symbolic-ref", "--short", "HEAD"]), "feature");
+    assert_eq!(repo.git(&["status", "--porcelain", "web"]), "A  web/s.txt");
+    assert!(!repo.path().join(".git/jtac-before").exists());
+}
+
+/// One `jtac check --before` holds main's tree at a time in a clone.
+#[test]
+fn only_one_before_runs_in_a_clone_at_a_time() {
+    let away = Repo::empty();
+    let (_origin, repo) = before_clone(NOPE, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let lock = std::fs::File::create(repo.path().join(".git/jtac/before.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!(code, 2, "{v}");
+    assert!(what(&v).starts_with("another `jtac check --before`"), "{v}");
+    assert!(!away.path().join("base").exists());
+    drop(lock);
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (0, "failed_before"), "{v}");
+}
+
+/// A run on main that did not run to its end, here for want of the program the change adds,
+/// is no failure of main's, and neither is one on main's files in this clone.
+#[cfg(unix)]
+#[test]
+fn a_run_on_main_cut_short_lets_nothing_through() {
+    let away = Repo::empty();
+    let (_origin, repo) = before_clone(r#"["web/t.sh"]"#, &away);
+    script(&repo, "web/t.sh", "exit 1");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let said = "`web` shows nothing of main: it did not run to its end";
+    assert!(v["notes"].to_string().contains(said), "{v}");
+    repo.git(&["switch", "-q", "--detach", "origin/main"]);
+    assert_eq!(standing(&json(&repo, &["check", "web"]).1, "web"), "failed");
+    repo.git(&["switch", "-q", "feature"]);
+    let (code, v) = json(&repo, &["check"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+}
+
+/// What main's tree does not hold as main has it, here outside its sparse checkout, is read
+/// by no check run there.
+#[test]
+fn a_check_main_is_not_held_whole_for_is_not_run_there() {
+    let away = Repo::empty();
+    let (_origin, repo) = before_clone(NOPE, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (_, v) = json(&repo, &["check", "--before"]);
+    assert_eq!(standing(&v, "web"), "failed_before", "{v}");
+    away.git(&["-C", "base", "sparse-checkout", "set", "api"]);
+    repo.write("web/a.txt", b"good, and more\n");
+    repo.commit("web, again");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let said = "`web` shows nothing of main: it reads `web/a.txt`, which the tree there";
+    assert!(v["notes"].to_string().contains(said), "{v}");
+}
+
+/// A submodule main holds is not checked out in its tree, so a check reading it is not run
+/// there.
+#[test]
+fn a_submodule_main_lacks_there_shows_nothing_of_main() {
+    let allow = ["-c", "protocol.file.allow=always"];
+    let away = Repo::empty();
+    let (origin, repo) = before_clone(NOPE, &away);
+    let lib = Repo::init(&[]);
+    lib.write("a.txt", b"lib\n");
+    lib.commit("lib");
+    let seed = Repo::clone_of(&origin);
+    let at = lib.path().to_string_lossy().into_owned();
+    let add = ["submodule", "--quiet", "add", &at, "web/lib"];
+    seed.git(&[&allow[..], &add].concat());
+    seed.commit("lib");
+    seed.git(&["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    repo.git(&["fetch", "-q"]);
+    repo.git(&["reset", "-q", "--hard", "origin/main"]);
+    let update = ["submodule", "--quiet", "update", "--init"];
+    repo.git(&[&allow[..], &update].concat());
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let said = "it reads `web/lib`, which the tree there";
+    assert!(v["notes"].to_string().contains(said), "{v}");
+}
+
+/// A file main's install edits is not main's, so a check reading it is not run there.
+#[cfg(unix)]
+#[test]
+fn a_file_mains_install_edits_shows_nothing_of_main() {
+    let away = Repo::empty();
+    let edits = "git init -q deps && echo more >> web/a.txt";
+    let install = format!("[install]\nrun = [\"sh\", \"-c\", \"{edits}\"]\nmakes = [\"deps\"]\n");
+    let (_origin, repo) = install_clone(NOPE, &install, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "web")), (1, "failed"), "{v}");
+    let said = "it reads `web/a.txt`, which the tree there";
+    assert!(v["notes"].to_string().contains(said), "{v}");
 }
 
 #[test]

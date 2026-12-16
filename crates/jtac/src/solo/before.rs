@@ -3,15 +3,17 @@
 //! the change. What it comes to counts for that change alone.
 
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jtac_checks::diff::git::git_with;
-use jtac_checks::{CAPTURE_CAP, Context, Proof, ProofKey, Spec, files, run};
+use jtac_checks::git::{AIMS, git_in};
+use jtac_checks::{CAPTURE_CAP, Context, Proof, ProofKey, Ran, Spec, files, run};
 use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
-use jtac_store::OnDisk;
+use jtac_store::{OnDisk, unheld};
 
+use super::run::some;
 use super::{Row, Solo, Span, git, now, refuse};
 use crate::output::plain;
 use crate::reason::shown;
@@ -27,7 +29,8 @@ const TAIL: usize = 5;
 
 impl Solo<'_> {
     /// Run the checks named, or each that failed on this change, on main's commit; what each
-    /// came to is a note, and the verdict that follows reads it.
+    /// came to is a note, and the verdict that follows reads it. Only a run to its end, on
+    /// every file it reads as main has it, is kept as main's.
     pub(super) fn before(
         &self,
         head: &Head,
@@ -37,9 +40,6 @@ impl Solo<'_> {
         named: bool,
         notes: &mut Vec<String>,
     ) -> Result<(), Refusal> {
-        let Some(base) = &span.commit else {
-            return Err(refuse::no_main());
-        };
         let failed = |r: &&Row| named || (r.check.standing == Standing::Failed && !r.same);
         let due: Vec<&Spec> = (rows.iter().filter(failed))
             .filter_map(|r| r.spec.as_ref())
@@ -48,9 +48,18 @@ impl Solo<'_> {
             notes.push("no check failed on this change, so none ran on main".to_owned());
             return Ok(());
         }
+        let Some(base) = &span.commit else {
+            return Err(refuse::no_main());
+        };
+        let common = self.common()?;
+        let _turn = turn(&common)?;
         let ctx = Context {
-            cwd: self.side(base)?,
+            cwd: self.side(base, &common)?,
             capture_cap: CAPTURE_CAP,
+        };
+        let held = OnDisk {
+            tree: span.tree,
+            absent: unheld(&ctx.cwd).map_err(git)?,
         };
         let scoped = due
             .iter()
@@ -62,26 +71,27 @@ impl Solo<'_> {
         let reads = &self.loaded.matchers.reads;
         let (was, is) = (self.listing(span.tree)?, self.listing(here.tree)?);
         for spec in due {
-            let key = ProofKey::before(
-                spec,
-                files(reads, &spec.id, span.tree, &was).0,
-                files(reads, &spec.id, here.tree, &is).0,
-            );
-            let ran = run(&spec.before(base, &change), &ctx);
             let id = plain(&spec.id);
-            if ran.absent {
-                notes.push(format!(
-                    "`{id}` did not run on main: its program is not here"
-                ));
+            let lacks = self.missing(&spec.id, &held)?;
+            if !lacks.is_empty() {
+                let why = format!(
+                    "it reads {}, which the tree there does not hold as main has it",
+                    some(&lacks)
+                );
+                notes.push(format!("`{id}` shows nothing of main: {why}"));
                 continue;
             }
+            let ran = run(&spec.before(base, &change), &ctx);
+            let came = match came(&ran) {
+                Ok(came) => came,
+                Err(why) => {
+                    notes.push(format!("`{id}` shows nothing of main: {why}"));
+                    continue;
+                }
+            };
             for bytes in [&ran.stdout, &ran.stderr] {
                 self.store.put_blob(bytes).map_err(Refusal::store)?;
             }
-            let came = match ran.body.outcome {
-                Outcome::Pass => "passes",
-                _ => "fails",
-            };
             let mut note = format!("`{id}` {came} on main at {}", &base[..12]);
             if came == "passes" && spec.before_env.is_empty() {
                 note.push_str(
@@ -90,37 +100,39 @@ impl Solo<'_> {
                 );
             }
             notes.push(note);
-            let ts = now()?;
             let proof = Proof {
-                key,
+                key: ProofKey::before(
+                    spec,
+                    files(reads, &spec.id, span.tree, &was).0,
+                    files(reads, &spec.id, here.tree, &is).0,
+                ),
                 body: ran.body,
-                ts,
+                ts: now()?,
             };
             self.store.put_proof(&proof).map_err(Refusal::store)?;
         }
         Ok(())
     }
 
-    /// The work tree main's commit `base` runs in: made beside the clone the first time, else
-    /// reset and cleaned of all but what the install makes; then installed, with no `GIT_DIR`
-    /// a hook set to aim the install's git at this clone.
-    fn side(&self, base: &str) -> Result<PathBuf, Refusal> {
-        let g = |dir: &Path, args: &[&str]| git_with(dir, args, None, &[]).map_err(git);
+    /// This clone's git dir, which every work tree of it shares.
+    fn common(&self) -> Result<PathBuf, Refusal> {
+        let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        let out = jtac_checks::git::git(self.repo, &args).map_err(git)?;
+        Ok(PathBuf::from(text(&out)))
+    }
+
+    /// The work tree main's commit `base` runs in: added to the clone at `common` the first
+    /// time, else reset and cleaned of all but what the install makes; then installed. No git
+    /// it runs takes a repository from the environment.
+    fn side(&self, base: &str, common: &Path) -> Result<PathBuf, Refusal> {
+        let g = |dir: &Path, args: &[&str]| git_in(dir, args, &[]).map_err(git);
         let path = match repo::config(self.repo, "jtac.beforetree").map_err(git)? {
             Some(dir) => self.repo.join(dir),
-            None => {
-                let common = g(
-                    self.repo,
-                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-                )?;
-                beside(Path::new(text(&common).as_str()))
-            }
+            None => beside(common),
         };
         let install = self.loaded.policy.install.as_ref();
         if path.exists() {
-            let ours = g(&path, &["rev-parse", "--absolute-git-dir"])
-                .is_ok_and(|dir| Path::new(&text(&dir)).join(MARK).is_file());
-            if !ours {
+            if !ours(&path, common) {
                 return Err(refuse::not_side(&path));
             }
             g(&path, &["checkout", "-q", "--detach", "--force", base])?;
@@ -130,11 +142,10 @@ impl Solo<'_> {
             }
             g(&path, &clean)?;
         } else {
-            let at = path.to_string_lossy();
-            g(
-                self.repo,
-                &["worktree", "add", "-q", "--force", "--detach", &at, base],
-            )?;
+            let (at, clone) = (path.to_string_lossy(), common.to_string_lossy());
+            let add = ["worktree", "add", "-q", "--detach", &at, base];
+            git_in(self.repo, &add, &[("GIT_DIR", &clone)])
+                .map_err(|e| refuse::side_taken(&path, &e.to_string()))?;
             let dir = text(&g(&path, &["rev-parse", "--absolute-git-dir"])?);
             std::fs::write(Path::new(&dir).join(MARK), b"").map_err(|e| {
                 refuse::side_install("git worktree add", &path, &format!("left no mark: {e}"))
@@ -145,14 +156,12 @@ impl Solo<'_> {
         };
         let run = shown(&install.run);
         let fail = |why: String| refuse::side_install(&run, &path, &why);
-        let out = Command::new(&install.run[0])
-            .args(&install.run[1..])
-            .current_dir(&path)
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .map_err(|e| fail(format!("did not start: {e}")))?;
+        let mut cmd = Command::new(&install.run[0]);
+        cmd.args(&install.run[1..]).current_dir(&path);
+        for name in AIMS {
+            cmd.env_remove(name);
+        }
+        let out = (cmd.output()).map_err(|e| fail(format!("did not start: {e}")))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
             let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -193,8 +202,62 @@ impl Solo<'_> {
             "-m",
             "jtac: the work tree",
         ];
-        let out = git_with(self.repo, &args, None, &who).map_err(git)?;
+        let out = jtac_checks::git::git_with(self.repo, &args, None, &who).map_err(git)?;
         Ok(text(&out))
+    }
+}
+
+/// What a run on main says of it, or why it says nothing: a run cut short or never started
+/// is no failure of main's (`a_run_on_main_cut_short_lets_nothing_through`).
+fn came(ran: &Ran) -> Result<&'static str, &'static str> {
+    match ran.body.outcome {
+        _ if ran.absent => Err("its program is not here"),
+        Outcome::Pass => Ok("passes"),
+        Outcome::Fail => Ok("fails"),
+        _ => Err("it did not run to its end"),
+    }
+}
+
+/// Whether `path` is the top of a work tree jtac added to the clone at `common` and marked:
+/// no other is reset or cleaned (`a_path_jtac_did_not_make_is_never_cleaned`).
+fn ours(path: &Path, common: &Path) -> bool {
+    let args = [
+        "rev-parse",
+        "--path-format=absolute",
+        "--absolute-git-dir",
+        "--show-toplevel",
+    ];
+    let Ok(out) = git_in(path, &args, &[]) else {
+        return false;
+    };
+    let out = text(&out);
+    let lines: Vec<&str> = out.lines().collect();
+    let [dir, top] = lines.as_slice() else {
+        return false;
+    };
+    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    let dir = Path::new(dir);
+    same(Path::new(top), path)
+        && dir
+            .parent()
+            .is_some_and(|up| same(up, &common.join("worktrees")))
+        && dir.join(MARK).is_file()
+}
+
+/// One `--before` at a time in a clone, from the reset of main's tree to the last result
+/// kept: a reset or clean under a running check would be kept as main's failure
+/// (`only_one_before_runs_in_a_clone_at_a_time`).
+fn turn(common: &Path) -> Result<File, Refusal> {
+    let at = common.join("jtac").join("before.lock");
+    let io = |e: std::io::Error| Refusal::store(format!("{}: {e}", at.display()));
+    std::fs::create_dir_all(common.join("jtac")).map_err(io)?;
+    let file = (File::options().create(true).truncate(false).write(true))
+        .open(&at)
+        .map_err(io)?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(refuse::busy()),
+        Err(TryLockError::Error(e)) => Err(io(e)),
     }
 }
 

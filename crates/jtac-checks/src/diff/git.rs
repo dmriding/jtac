@@ -162,7 +162,33 @@ pub fn git_with(
     stdin: Option<&[u8]>,
     env: &[(&str, &str)],
 ) -> Result<Vec<u8>, GitError> {
-    let out = git_output(repo, args, stdin, env)?;
+    answer(args, git_output(repo, args, stdin, env)?)
+}
+
+/// The variables that name the repository, index and objects git acts on.
+pub const AIMS: [&str; 6] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+];
+
+/// [`git_with`] on the repository at `repo` alone: of [`AIMS`], only `env`'s reach it, so a
+/// hook's `GIT_DIR` aims it at no other
+/// (`a_git_dir_in_the_environment_never_aims_before_at_the_clone`).
+pub fn git_in(repo: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>, GitError> {
+    let mut cmd = command(repo, args, &[]);
+    for name in AIMS {
+        cmd.env_remove(name);
+    }
+    let out = (cmd.envs(env.iter().copied()).stdin(Stdio::null()).output())
+        .map_err(|source| unspawned(args, source))?;
+    answer(args, out)
+}
+
+fn answer(args: &[&str], out: std::process::Output) -> Result<Vec<u8>, GitError> {
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(GitError::Failed {

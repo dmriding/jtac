@@ -198,13 +198,42 @@ pub fn no_main() -> Refusal {
 /// The path for main's work tree holds something jtac did not make.
 pub fn not_side(path: &Path) -> Refusal {
     Refusal::new(
-        format!("{} is there, and jtac did not make it.", at(path)),
+        format!(
+            "{} is there, and is no work tree jtac made for this clone.",
+            at(path)
+        ),
         "jtac resets and cleans the tree it runs main in, so it only takes one it made.",
         format!(
             "Move {} aside, or name another path: `git config jtac.beforetree <dir>`; then \
              `jtac check --before` again.",
             at(path)
         ),
+    )
+}
+
+/// git would not add main's work tree at `path`.
+pub fn side_taken(path: &Path, why: &str) -> Refusal {
+    let shown = path.to_string_lossy().replace('\\', "/");
+    Refusal::new(
+        format!("{} could not be made main's work tree: {why}.", at(path)),
+        "A work tree git already knows of may hold someone's work, so jtac takes over none.",
+        format!(
+            "If jtac made it and it holds nothing of yours, `git worktree remove --force {}`; \
+             else name another path: `git config jtac.beforetree <dir>`. Then `jtac check \
+             --before` again.",
+            quoted(&shown, "<dir>")
+        ),
+    )
+}
+
+/// Another `jtac check --before` of this clone holds main's work tree.
+pub fn busy() -> Refusal {
+    Refusal::new(
+        "another `jtac check --before` of this clone is running checks on main.",
+        "Every work tree of a clone runs main in one tree, and a reset or clean under a running \
+         check would be kept as main's failure.",
+        "Run `jtac check --before` again once that one ends. Deleting the lock file ends \
+         nothing: the lock lasts as long as that run, and a new file only lets the two collide.",
     )
 }
 
@@ -259,6 +288,8 @@ mod tests {
             not_own("because"),
             no_main(),
             not_side(path),
+            side_taken(path, "it is registered"),
+            busy(),
             side_install("npm ci", path, "exited 1"),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),

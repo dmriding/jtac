@@ -106,6 +106,8 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   shuck-parser 0.2.12.
 - (0.2.53) Dependencies: jiff 1.1.1, process-wrap 11.1.0, similar 3.3.0. CI: the tests run
   on macOS too, in the `test-macos` job, which the merge job reads as `rust-test-macos`.
+- (0.2.55) Under a clone's own gate, a run on main's files that did not run to its end, a
+  timeout, a signal or a program that did not start, lets no failure of the change through.
 
 ### Fixed
 

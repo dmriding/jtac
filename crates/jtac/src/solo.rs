@@ -303,7 +303,8 @@ impl<'a> Solo<'a> {
 
     /// Where `spec` stands on `after`, its last run there, and its run on main's commit for
     /// this change. A failure main's commit shares, on its own files or in a run for this
-    /// change, is not this change's.
+    /// change, is not this change's; a run there cut short shows nothing
+    /// (`a_run_on_main_cut_short_lets_nothing_through`).
     fn standing(
         &self,
         spec: &Spec,
@@ -317,9 +318,10 @@ impl<'a> Solo<'a> {
         let failed = |p: &Proof| matches!(p.body.outcome, Outcome::Fail | Outcome::Error);
         let proof = kept(ProofKey::of(spec, after));
         let main = kept(ProofKey::before(spec, before, after));
+        let fail = |p: &Proof| p.body.outcome == Outcome::Fail;
         let shared = || {
-            main.as_ref().is_some_and(failed)
-                || kept(ProofKey::of(spec, before)).is_some_and(|p| failed(&p))
+            main.as_ref().is_some_and(fail)
+                || kept(ProofKey::of(spec, before)).is_some_and(|p| fail(&p))
         };
         let standing = match &proof {
             None => Standing::Unproved,
