@@ -3,7 +3,7 @@
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -175,10 +175,7 @@ fn execute(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     });
-    #[cfg(unix)]
-    command.wrap(process_wrap::std::ProcessGroup::leader());
-    #[cfg(windows)]
-    command.wrap(process_wrap::std::JobObject);
+    grouped(&mut command);
     let started = Instant::now();
     let deadline = started + timeout;
     let mut child = command.spawn()?;
@@ -200,6 +197,42 @@ fn execute(
         stderr: stderr.take(),
         duration: started.elapsed(),
     })
+}
+
+/// Run `command` to its end, as `Command::output` does, in a process group of its own (a job
+/// object on Windows), and kill what it left there when it ends
+/// (`a_process_the_install_leaves_on_main_is_gone_before_the_check`).
+pub fn output_reaped(command: Command) -> io::Result<Output> {
+    let mut command = CommandWrap::from(command);
+    (command.command_mut().stdin(Stdio::null()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    grouped(&mut command);
+    let mut child = command.spawn()?;
+    let stdout = drain(child.stdout().take(), usize::MAX);
+    let stderr = drain(child.stderr().take(), usize::MAX);
+    let status = loop {
+        match poll(child.as_mut()) {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => thread::sleep(POLL),
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = child.start_kill();
+    let status = status?;
+    settled(&[&stdout, &stderr], Instant::now() + GRACE);
+    Ok(Output {
+        status,
+        stdout: stdout.take().bytes,
+        stderr: stderr.take().bytes,
+    })
+}
+
+fn grouped(command: &mut CommandWrap) {
+    #[cfg(unix)]
+    command.wrap(process_wrap::std::ProcessGroup::leader());
+    #[cfg(windows)]
+    command.wrap(process_wrap::std::JobObject);
 }
 
 // The leader's exit reaps nothing it left behind; `settled` is what bounds those.

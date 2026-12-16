@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use jtac_checks::git::{AIMS, git_in};
-use jtac_checks::{CAPTURE_CAP, Context, Proof, ProofKey, Ran, Spec, files, run_reaped};
+use jtac_checks::{
+    CAPTURE_CAP, Context, Proof, ProofKey, Ran, Spec, files, output_reaped, run_reaped,
+};
 use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
 use jtac_store::{OnDisk, unheld};
@@ -72,8 +74,9 @@ impl Solo<'_> {
                     let rest: Vec<String> = (due[n..].iter())
                         .map(|s| format!("`{}`", plain(&s.id)))
                         .collect();
-                    let why = e.what.trim_end_matches('.');
-                    notes.push(format!("{} show nothing of main: {why}", rest.join(", ")));
+                    let why = e.what.trim_end_matches(['.', '\n']);
+                    let show = if rest.len() == 1 { "shows" } else { "show" };
+                    notes.push(format!("{} {show} nothing of main: {why}", rest.join(", ")));
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -195,7 +198,7 @@ impl Solo<'_> {
         for name in AIMS {
             cmd.env_remove(name);
         }
-        let out = (cmd.output()).map_err(|e| fail(format!("did not start: {e}")))?;
+        let out = output_reaped(cmd).map_err(|e| fail(format!("did not start: {e}")))?;
         if !out.status.success() {
             let said = String::from_utf8_lossy(&out.stderr);
             let lines: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -204,7 +207,10 @@ impl Solo<'_> {
                 .status
                 .code()
                 .map_or("a signal".to_owned(), |c| c.to_string());
-            return Err(fail(format!("exited {code}:\n  | {tail}\n")));
+            return Err(fail(match tail.is_empty() {
+                true => format!("exited {code}"),
+                false => format!("exited {code}:\n  | {tail}\n"),
+            }));
         }
         match crate::install::uninstalled(&path, &self.loaded.policy) {
             Some(u) => Err(fail(format!("ran, and {}", u.what()))),

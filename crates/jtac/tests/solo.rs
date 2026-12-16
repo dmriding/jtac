@@ -630,12 +630,34 @@ fn a_process_a_check_leaves_on_main_is_gone_before_the_next() {
     );
 }
 
+/// What the install on main leaves running is gone before the check it readied runs there.
+#[cfg(unix)]
+#[test]
+fn a_process_the_install_leaves_on_main_is_gone_before_the_check() {
+    let leaves = "mkdir -p deps; (sleep 1; echo bad >> web/a.txt) >/dev/null 2>&1 &";
+    let policy = format!(
+        "version = 3\n[checks.b]\nrun = [\"sh\", \"-c\", \"sleep 2; ! grep -q bad web/a.txt\"]\n\
+         reads = [\"web/**\"]\n[install]\nrun = [\"sh\", \"-c\", \"{leaves}\"]\nmakes = [\"deps\"]\n"
+    );
+    let away = Repo::empty();
+    let (_origin, repo) = away_clone(&policy, &away);
+    repo.write("web/a.txt", b"good, bad\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before"]);
+    assert_eq!((code, standing(&v, "b")), (1, "failed"), "{v}");
+    assert!(
+        v["notes"].to_string().contains("`b` passes on main at"),
+        "{v}"
+    );
+}
+
 /// An install that fails on main after a check ran there keeps what that check came to and
 /// names the checks that did not run.
 #[cfg(unix)]
 #[test]
 fn an_install_that_fails_partway_keeps_what_ran_and_names_the_rest() {
-    let once = "test ! -e deps/once || exit 3; mkdir -p deps && touch deps/once";
+    let once =
+        "test ! -e deps/once || { echo gone >&2; exit 3; }; mkdir -p deps && touch deps/once";
     let policy = format!(
         "version = 3\n[checks.a]\nrun = {NOPE}\nreads = [\"web/**\"]\n\
          [checks.b]\nrun = [\"git\", \"grep\", \"-q\", \"never\", \"--\", \"web/a.txt\"]\n\
@@ -654,9 +676,10 @@ fn an_install_that_fails_partway_keeps_what_ran_and_names_the_rest() {
     let notes = v["notes"].to_string();
     assert!(notes.contains("`a` fails on main at"), "{v}");
     assert!(
-        notes.contains("`b` show nothing of main: main's tree is not ready for a check"),
+        notes.contains("`b` shows nothing of main: main's tree is not ready for a check"),
         "{v}"
     );
+    assert!(notes.contains("exited 3:\\n  | gone\""), "{v}");
 }
 
 /// An install that moves main's tree to another commit leaves no check run there.
@@ -742,7 +765,11 @@ fn a_file_mains_install_edits_shows_nothing_of_main() {
 fn an_install_that_fails_or_makes_nothing_on_main_runs_no_check_there() {
     let nope = r#"["git", "grep", "-q", "nope", "--", "web/a.txt"]"#;
     let rows = [
-        ("[\"git\", \"nope\"]", "exited 1"),
+        ("[\"git\", \"nope\"]", "exited 1:\n  | "),
+        (
+            "[\"git\", \"rev-parse\", \"--verify\", \"-q\", \"nope\"]",
+            "exited 1.",
+        ),
         (
             "[\"git\", \"--version\"]",
             "ran, and `deps` is not in this work tree",
