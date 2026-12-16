@@ -583,10 +583,12 @@ fn a_check_that_writes_in_mains_tree_leaves_nothing_for_the_next() {
         "git checkout -q --detach \"$H\"",
         "echo x > web/new.txt",
         "echo x > web/x.profraw",
+        "mkdir -p web/deps && echo x > web/deps/junk",
     ];
-    let reads = "! grep -q bad web/a.txt && test ! -e web/new.txt && test ! -e web/x.profraw";
+    let reads = "! grep -q bad web/a.txt && test ! -e web/new.txt && test ! -e web/x.profraw \
+                 && test ! -e web/deps/junk";
     for act in rows {
-        let shell = format!("[ -z \"$H\" ] || {act}; exit 1").replace('"', "\\\"");
+        let shell = format!("[ -z \"$H\" ] || {{ {act}; }}; exit 1").replace('"', "\\\"");
         let policy = format!(
             "version = 3\n[checks.a]\nrun = [\"sh\", \"-c\", \"{shell}\"]\n\
              before_env = {{ H = \"{{head}}\" }}\nreads = [\"web/**\"]\n\
@@ -602,6 +604,59 @@ fn a_check_that_writes_in_mains_tree_leaves_nothing_for_the_next() {
         let said = "`b` passes on main at";
         assert!(v["notes"].to_string().contains(said), "{act}: {v}");
     }
+}
+
+/// What a check on main leaves running in its process group is killed when it ends, before
+/// it can write in the tree the next check runs in.
+#[cfg(unix)]
+#[test]
+fn a_process_a_check_leaves_on_main_is_gone_before_the_next() {
+    let writer = "(sleep 1; echo bad >> web/a.txt) >/dev/null 2>&1 &";
+    let policy = format!(
+        "version = 3\n[checks.a]\nrun = [\"sh\", \"-c\", \"[ -z \\\"$H\\\" ] || {{ {writer} }}; exit 1\"]\n\
+         before_env = {{ H = \"{{head}}\" }}\nreads = [\"web/**\"]\n\
+         [checks.b]\nrun = [\"sh\", \"-c\", \"sleep 2; ! grep -q bad web/a.txt\"]\n\
+         reads = [\"web/**\"]\n{DEPS}"
+    );
+    let away = Repo::empty();
+    let (_origin, repo) = away_clone(&policy, &away);
+    repo.write("web/a.txt", b"good, bad\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before", "--keep-going"]);
+    assert_eq!((code, standing(&v, "b")), (1, "failed"), "{v}");
+    assert!(
+        v["notes"].to_string().contains("`b` passes on main at"),
+        "{v}"
+    );
+}
+
+/// An install that fails on main after a check ran there keeps what that check came to and
+/// names the checks that did not run.
+#[cfg(unix)]
+#[test]
+fn an_install_that_fails_partway_keeps_what_ran_and_names_the_rest() {
+    let once = "test ! -e deps/once || exit 3; mkdir -p deps && touch deps/once";
+    let policy = format!(
+        "version = 3\n[checks.a]\nrun = {NOPE}\nreads = [\"web/**\"]\n\
+         [checks.b]\nrun = [\"git\", \"grep\", \"-q\", \"never\", \"--\", \"web/a.txt\"]\n\
+         reads = [\"web/**\"]\n[install]\nrun = [\"sh\", \"-c\", \"{once}\"]\nmakes = [\"deps\"]\n"
+    );
+    let away = Repo::empty();
+    let (_origin, repo) = away_clone(&policy, &away);
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    let (code, v) = json(&repo, &["check", "--before", "--keep-going"]);
+    assert_eq!(
+        (code, standing(&v, "a"), standing(&v, "b")),
+        (1, "failed_before", "failed"),
+        "{v}"
+    );
+    let notes = v["notes"].to_string();
+    assert!(notes.contains("`a` fails on main at"), "{v}");
+    assert!(
+        notes.contains("`b` show nothing of main: main's tree is not ready for a check"),
+        "{v}"
+    );
 }
 
 /// An install that moves main's tree to another commit leaves no check run there.
@@ -703,7 +758,7 @@ fn an_install_that_fails_or_makes_nothing_on_main_runs_no_check_there() {
         assert_eq!(code, 2, "{v}");
         let what = v["error"]["what"].as_str().unwrap();
         assert!(
-            what.starts_with("no check ran on main") && what.contains(said),
+            what.starts_with("main's tree is not ready for a check") && what.contains(said),
             "{v}"
         );
     }

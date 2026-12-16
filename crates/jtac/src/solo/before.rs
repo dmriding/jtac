@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use jtac_checks::git::{AIMS, git_in};
-use jtac_checks::{CAPTURE_CAP, Context, Proof, ProofKey, Ran, Spec, files, run};
+use jtac_checks::{CAPTURE_CAP, Context, Proof, ProofKey, Ran, Spec, files, run_reaped};
 use jtac_core::{GitOid, Outcome};
 use jtac_gate::solo::Standing;
 use jtac_store::{OnDisk, unheld};
@@ -64,17 +64,29 @@ impl Solo<'_> {
         };
         let reads = &self.loaded.matchers.reads;
         let (was, is) = (self.listing(span.tree)?, self.listing(here.tree)?);
-        for spec in due {
+        for (n, spec) in due.iter().enumerate() {
             let id = plain(&spec.id);
+            let cwd = match self.side(base, &common) {
+                Ok(cwd) => cwd,
+                Err(e) if n > 0 => {
+                    let rest: Vec<String> = (due[n..].iter())
+                        .map(|s| format!("`{}`", plain(&s.id)))
+                        .collect();
+                    let why = e.what.trim_end_matches('.');
+                    notes.push(format!("{} show nothing of main: {why}", rest.join(", ")));
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
             let ctx = Context {
-                cwd: self.side(base, &common)?,
+                cwd,
                 capture_cap: CAPTURE_CAP,
             };
             if let Some(why) = self.unlike(&ctx.cwd, base, span.tree, &spec.id)? {
                 notes.push(format!("`{id}` shows nothing of main: {why}"));
                 continue;
             }
-            let ran = run(&spec.before(base, &change), &ctx);
+            let ran = run_reaped(&spec.before(base, &change), &ctx);
             let came = match came(&ran) {
                 Ok(came) => came,
                 Err(why) => {
@@ -155,8 +167,11 @@ impl Solo<'_> {
                 return Err(refuse::not_side(&path));
             }
             g(&path, &["checkout", "-q", "--detach", "--force", base])?;
+            let spared: Vec<String> = (install.iter().flat_map(|i| &i.makes))
+                .map(|made| format!("/{made}"))
+                .collect();
             let mut clean = vec!["clean", "-ffdxq"];
-            for made in install.iter().flat_map(|i| &i.makes) {
+            for made in &spared {
                 clean.extend(["-e", made]);
             }
             g(&path, &clean)?;

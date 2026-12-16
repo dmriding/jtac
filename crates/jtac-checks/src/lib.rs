@@ -20,6 +20,6 @@ pub use diff::{batch, git};
 pub use env::{allowed, scrub};
 pub use files::{Files, files};
 pub use proof::{Proof, ProofKey, absent};
-pub use run::{CAPTURE_CAP, Context, NESTED_VAR, Ran, run, tool_version};
+pub use run::{CAPTURE_CAP, Context, NESTED_VAR, Ran, run, run_reaped, tool_version};
 pub use spec::{Spec, specs};
 pub use version::{PROBE_TIMEOUT, VERSION_CAP, first_line, probe_argv};

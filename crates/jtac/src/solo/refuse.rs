@@ -241,7 +241,7 @@ pub fn busy() -> Refusal {
 pub fn side_install(run: &str, side: &Path, why: &str) -> Refusal {
     Refusal::new(
         format!(
-            "no check ran on main: `{}` in {} {why}.",
+            "main's tree is not ready for a check: `{}` in {} {why}.",
             plain(run),
             at(side)
         ),

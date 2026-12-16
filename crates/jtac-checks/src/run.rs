@@ -73,7 +73,15 @@ pub(crate) struct Probed {
 /// never `skipped`. The version probe spends from the same timeout; a probe that exhausts it
 /// means the check never starts.
 pub fn run(spec: &Spec, ctx: &Context) -> Ran {
-    run_probed(spec, ctx, probe(spec, ctx))
+    run_probed(spec, ctx, probe(spec, ctx), false)
+}
+
+/// [`run`], then kill what the check left running in its process group, or its job object on
+/// Windows: in a tree the next check runs in, nothing of this one may write after it
+/// (`a_process_a_check_leaves_on_main_is_gone_before_the_next`). A process that left the
+/// group is beyond it.
+pub fn run_reaped(spec: &Spec, ctx: &Context) -> Ran {
+    run_probed(spec, ctx, probe(spec, ctx), true)
 }
 
 /// What `spec`'s tool says its version is; empty where no probe knows the tool.
@@ -84,7 +92,10 @@ pub fn tool_version(spec: &Spec, ctx: &Context) -> String {
 pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     let started = Instant::now();
     let tool_version = probe_argv(&spec.argv)
-        .and_then(|argv| execute(&argv, spec, &ctx.cwd, 4096, PROBE_TIMEOUT.min(spec.timeout)).ok())
+        .and_then(|argv| {
+            let timeout = PROBE_TIMEOUT.min(spec.timeout);
+            execute(&argv, spec, &ctx.cwd, 4096, timeout, false).ok()
+        })
         .filter(|e| e.finished && e.exit == 0)
         .map_or_else(String::new, |e| first_line(&e.stdout.bytes));
     Probed {
@@ -93,7 +104,7 @@ pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     }
 }
 
-pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
+pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed, reap: bool) -> Ran {
     let Probed {
         tool_version,
         started,
@@ -102,7 +113,7 @@ pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
     let exec = if left.is_zero() {
         Err(io::ErrorKind::TimedOut.into())
     } else {
-        execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left)
+        execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left, reap)
     };
     let missing = matches!(&exec, Err(e) if e.kind() == io::ErrorKind::NotFound);
     let absent = missing && !spec.argv[0].contains(['/', '\\']);
@@ -148,6 +159,7 @@ fn execute(
     cwd: &Path,
     cap: usize,
     timeout: Duration,
+    reap: bool,
 ) -> io::Result<Exec> {
     let (argv0, args) = argv
         .split_first()
@@ -177,6 +189,9 @@ fn execute(
         kill_all(child.as_mut());
         finished = false;
         settled(&[&stdout, &stderr], Instant::now() + GRACE);
+    }
+    if reap {
+        let _ = child.start_kill();
     }
     Ok(Exec {
         exit: status.map_or(-1, exit_code),

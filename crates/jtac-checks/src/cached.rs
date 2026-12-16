@@ -58,7 +58,7 @@ pub fn run_cached(
     {
         return Ok(Checked::Hit(hit));
     }
-    let ran = run_probed(spec, ctx, probed);
+    let ran = run_probed(spec, ctx, probed, false);
     let node = Node {
         tree,
         policy,
