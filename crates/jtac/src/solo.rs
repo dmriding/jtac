@@ -92,7 +92,7 @@ struct Judged {
     loose: bool,
     /// The checks that cannot run in this work tree, with the files they read that it lacks.
     missing: BTreeMap<String, String>,
-    /// The install this work tree has not run, so no check runs here.
+    /// The install this work tree has not run, where HEAD is what was judged.
     uninstalled: Option<Uninstalled>,
 }
 
@@ -399,7 +399,9 @@ impl<'a> Solo<'a> {
             here,
             loose: false,
             missing: BTreeMap::new(),
-            uninstalled: crate::install::uninstalled(self.repo, &self.loaded.policy),
+            uninstalled: here
+                .then(|| crate::install::uninstalled(self.repo, &self.loaded.policy))
+                .flatten(),
         })
     }
 

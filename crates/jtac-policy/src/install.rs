@@ -21,24 +21,30 @@ impl Install {
         (self.makes.iter()).filter(|p| !here(p)).cloned().collect()
     }
 
-    /// What a tree with `runner`'s lockfile installs with, where `file` says whether a
-    /// root-level name is a file: the command its CI runs, which never writes the lockfile.
-    pub fn for_tree(runner: Runner, file: &dyn Fn(&str) -> bool) -> Self {
+    /// What a tree with `runner`'s lockfile installs with, where `text` reads a root-level
+    /// file: the command its CI runs, which never writes the lockfile. None for npm with no
+    /// lockfile, since `npm install` would write one. Yarn 2 and later is told by
+    /// `.yarnrc.yml` or its lockfile's `__metadata:`; it may make no `node_modules`.
+    pub fn for_tree(runner: Runner, text: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
+        let berry = || {
+            text(".yarnrc.yml").is_some()
+                || text("yarn.lock").is_some_and(|t| t.contains("__metadata:"))
+        };
         let (run, makes): (&[&str], &str) = match runner {
             Runner::Pnpm => (&["pnpm", "install", "--frozen-lockfile"], "node_modules"),
-            Runner::Yarn if file(".yarnrc.yml") => (
+            Runner::Yarn if berry() => (
                 &["yarn", "install", "--immutable"],
                 ".yarn/install-state.gz",
             ),
             Runner::Yarn => (&["yarn", "install", "--frozen-lockfile"], "node_modules"),
             Runner::Bun => (&["bun", "install", "--frozen-lockfile"], "node_modules"),
-            Runner::Npm if file("package-lock.json") => (&["npm", "ci"], "node_modules"),
-            Runner::Npm => (&["npm", "install"], "node_modules"),
+            Runner::Npm if text("package-lock.json").is_some() => (&["npm", "ci"], "node_modules"),
+            Runner::Npm => return None,
         };
-        Self {
+        Some(Self {
             run: run.iter().map(|s| (*s).to_owned()).collect(),
             makes: vec![makes.to_owned()],
-        }
+        })
     }
 }
 
@@ -100,47 +106,56 @@ mod tests {
         assert!(install.absent(|_| true).is_empty());
     }
 
+    /// Root-level files and their text.
+    type Tree<'a> = &'a [(&'a str, &'a str)];
+    /// The install's argv, joined, and what it makes.
+    type Want<'a> = Option<(&'a str, &'a str)>;
+
     #[test]
     fn the_install_for_a_tree_is_the_one_that_never_writes_its_lockfile() {
-        let frozen = "--frozen-lockfile";
-        let rows = [
+        let berry = "# yarn install\n\n__metadata:\n  version: 8\n";
+        let classic = "# yarn lockfile v1\n\n";
+        let immutable = ("yarn install --immutable", ".yarn/install-state.gz");
+        let frozen = |runner| {
             (
-                Runner::Pnpm,
-                None,
-                ["pnpm", "install", frozen],
+                format!("{runner} install --frozen-lockfile"),
                 "node_modules",
-            ),
+            )
+        };
+        let (pnpm, yarn, bun) = (frozen("pnpm"), frozen("yarn"), frozen("bun"));
+        let rows: [(Runner, Tree, Want); 7] = [
+            (Runner::Pnpm, &[], Some((&pnpm.0, pnpm.1))),
             (
                 Runner::Yarn,
-                Some(".yarnrc.yml"),
-                ["yarn", "install", "--immutable"],
-                ".yarn/install-state.gz",
+                &[(".yarnrc.yml", ""), ("yarn.lock", classic)],
+                Some(immutable),
             ),
+            (Runner::Yarn, &[("yarn.lock", berry)], Some(immutable)),
             (
                 Runner::Yarn,
-                None,
-                ["yarn", "install", frozen],
-                "node_modules",
+                &[("yarn.lock", classic)],
+                Some((&yarn.0, yarn.1)),
             ),
-            (
-                Runner::Bun,
-                None,
-                ["bun", "install", frozen],
-                "node_modules",
-            ),
+            (Runner::Bun, &[], Some((&bun.0, bun.1))),
             (
                 Runner::Npm,
-                Some("package-lock.json"),
-                ["npm", "ci", ""],
-                "node_modules",
+                &[("package-lock.json", "{}")],
+                Some(("npm ci", "node_modules")),
             ),
-            (Runner::Npm, None, ["npm", "install", ""], "node_modules"),
+            (Runner::Npm, &[], None),
         ];
-        for (runner, there, run, makes) in rows {
-            let install = Install::for_tree(runner, &|n| Some(n) == there);
-            let run: Vec<&str> = run.into_iter().filter(|a| !a.is_empty()).collect();
-            assert_eq!(install.run, run, "{runner:?}");
-            assert_eq!(install.makes, [makes], "{runner:?}");
+        for (runner, files, want) in rows {
+            let text = |n: &str| {
+                files
+                    .iter()
+                    .find(|(f, _)| *f == n)
+                    .map(|(_, t)| (*t).to_owned())
+            };
+            let got = Install::for_tree(runner, &text);
+            let run = got.as_ref().map(|i| i.run.join(" "));
+            assert_eq!(run.as_deref(), want.map(|w| w.0), "{runner:?} {files:?}");
+            let makes = got.as_ref().map(|i| i.makes.join(" "));
+            assert_eq!(makes.as_deref(), want.map(|w| w.1), "{runner:?} {files:?}");
         }
     }
 }

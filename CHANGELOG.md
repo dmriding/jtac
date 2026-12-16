@@ -44,9 +44,9 @@ request moves them under a dated heading and bumps nothing, unless a spent tag h
   what did not run; `--keep-going` runs them all (`DESIGN.md` section 11.11).
 - (0.2.54) Policy version 3 takes `[install]` (`DESIGN.md` section 10.4): `run` installs and
   `makes` names the paths that exist once it has. In a work tree that lacks one, no check
-  runs: under the clone's own gate `jtac check` and the push name the install, and the team
-  gate and the merge job refuse. `jtac init --solo` writes the install a JavaScript lockfile
-  implies.
+  runs: under the clone's own gate `jtac check` refuses and the push names the install, and
+  the team gate, the pull request job and the merge job refuse. `jtac init --solo` writes the
+  install a JavaScript lockfile implies.
 
 ### Changed
 

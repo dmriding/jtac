@@ -37,6 +37,9 @@ impl Solo<'_> {
         if let Some(id) = a.checks.iter().find(|id| !known.contains_key(*id)) {
             return Err(refuse::unknown(id, known.keys()));
         }
+        if let Some(u) = crate::install::uninstalled(self.repo, &self.loaded.policy) {
+            return Err(u.refusal(false));
+        }
         let span = self.span(head)?;
         let here = self.on_disk()?;
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
@@ -86,9 +89,6 @@ impl Solo<'_> {
         here: &OnDisk,
         notes: &mut Vec<String>,
     ) -> Result<(Vec<Run>, Missing, GitOid), Refusal> {
-        if crate::install::uninstalled(self.repo, &self.loaded.policy).is_some() {
-            return Ok((Vec::new(), BTreeMap::new(), here.tree));
-        }
         let last = self.last_runs().unwrap_or_default();
         let mut specs: Vec<&Spec> = (rows.iter().filter(|row| due(row, a)))
             .filter_map(|row| row.spec.as_ref())

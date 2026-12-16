@@ -1486,17 +1486,61 @@ fn a_work_tree_whose_install_has_not_run_runs_no_check_and_names_the_install() {
     let (_origin, repo) = clone_with(&policy);
     repo.write("web/a.txt", b"good, again\n");
     repo.commit("web");
-    let (code, v) = json(&repo, &["check"]);
-    assert_eq!((code, standing(&v, "web")), (1, "unproved"), "{v}");
-    let how = v["stops"][0]["how"].as_str().unwrap();
-    assert!(
-        how.starts_with("`deps` is not in this work tree: the install has not run here. Run `mkdir deps` here, then `jtac check`."),
-        "{how}"
+    for args in [&["check"][..], &["check", "web", "--fresh"]] {
+        let (code, v) = json(&repo, args);
+        assert_eq!(code, 2, "{args:?} {v}");
+        let how = v["error"]["how"].as_str().unwrap();
+        assert!(
+            how.starts_with("Run `mkdir deps` in this work tree, then `jtac check`."),
+            "{how}"
+        );
+    }
+    let (_, v) = json(&repo, &["status"]);
+    assert_eq!(
+        (kinds(&v), standing(&v, "web")),
+        (vec!["uninstalled"], "unproved"),
+        "{v}"
     );
     let said = stopped(&repo, "feature");
-    assert!(said.contains("`deps` is not in this work tree"), "{said}");
+    assert!(
+        said.contains("no check can run: `deps` is not in this work tree"),
+        "{said}"
+    );
+    repo.git(&["switch", "-q", "main"]);
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("First check out the branch"), "{said}");
+    assert!(!said.contains("`deps`"), "{said}");
+    repo.git(&["switch", "-q", "feature"]);
     std::fs::create_dir(repo.path().join("deps")).unwrap();
     let (code, v) = json(&repo, &["check"]);
     assert_eq!((code, &v["banner"]), (0, &"CLEARED HOT".into()), "{v}");
+    gone(&repo, "feature");
+}
+
+#[test]
+fn a_push_from_a_tree_without_its_install_names_only_it() {
+    let policy = format!("{POLICY}[install]\nrun = [\"mkdir\", \"deps\"]\nmakes = [\"deps\"]\n");
+    let (_origin, repo) = clone_with(&policy);
+    let deps = repo.path().join("deps");
+    std::fs::create_dir(&deps).unwrap();
+    repo.write("web/a.txt", b"bad\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 1);
+    std::fs::remove_dir(&deps).unwrap();
+    let (_, v) = json(&repo, &["status"]);
+    assert_eq!(
+        (kinds(&v), standing(&v, "web")),
+        (vec!["uninstalled"], "failed"),
+        "{v}"
+    );
+    let said = stopped(&repo, "feature");
+    assert!(said.contains("no check can run: `deps`"), "{said}");
+    assert!(!said.contains("fix what it reports"), "{said}");
+    std::fs::create_dir(&deps).unwrap();
+    repo.write("web/a.txt", b"good, again\n");
+    repo.commit("web");
+    assert_eq!(json(&repo, &["check"]).0, 0);
+    std::fs::remove_dir(&deps).unwrap();
+    assert_eq!(json(&repo, &["check", "--fresh"]).0, 2);
     gone(&repo, "feature");
 }

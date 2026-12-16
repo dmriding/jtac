@@ -803,6 +803,10 @@ mod tests {
     #[test]
     fn every_refusal_has_three_non_empty_parts_and_names_the_next_command() {
         let parse = jtac_policy::parse("version = 99\n").unwrap_err();
+        let uninstalled = crate::install::Uninstalled {
+            absent: vec!["node_modules".into()],
+            run: "npm ci".into(),
+        };
         let spawn = RepoError::Git(GitError::Spawn {
             argv: vec!["git".into()],
             source: std::io::Error::other("nope"),
@@ -848,11 +852,8 @@ mod tests {
             Refusal::no_policy(),
             Refusal::policy(&parse),
             Refusal::policy_bytes(),
-            crate::install::Uninstalled {
-                absent: vec!["node_modules".into()],
-                run: "npm ci".into(),
-            }
-            .refusal(),
+            uninstalled.refusal(false),
+            uninstalled.refusal(true),
             Refusal::policy_not_held("verify", &["abc123"], None),
             Refusal::policy_not_held("release", &["abc123"], Some("up\nnegotiation: forged")),
             Refusal::internal("hash"),

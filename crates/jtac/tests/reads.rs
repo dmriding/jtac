@@ -310,13 +310,12 @@ fn the_team_gate_runs_no_check_where_the_install_has_not_run() {
     let v = &v["error"];
     assert_eq!(
         v["what"],
-        "no check ran: `deps` is not in this work tree: the install has not run here."
+        "no check ran: `deps` is not in this work tree, so the install has not run here."
     );
+    let how = v["how"].as_str().unwrap();
+    assert!(how.starts_with("Run `mkdir deps` in this work tree"), "{v}");
     assert!(
-        v["how"]
-            .as_str()
-            .unwrap()
-            .starts_with("Run `mkdir deps` here"),
+        how.ends_with("In a CI job, run it in a step before jtac's."),
         "{v}"
     );
     std::fs::create_dir(repo.path().join("deps")).unwrap();

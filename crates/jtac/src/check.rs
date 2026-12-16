@@ -40,9 +40,6 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
         return Err(Refusal::one_check(id));
     }
     let loaded = crate::policy::load(&repo, &head)?;
-    if let Some(u) = crate::install::uninstalled(&repo, &loaded.policy) {
-        return Err(u.refusal());
-    }
     let dirty = repo::dirty(&repo).map_err(|e| Refusal::repository(&e))?;
     if let (Some(why), false) = (&dirty, a.preview) {
         return Err(Refusal::dirty(why));

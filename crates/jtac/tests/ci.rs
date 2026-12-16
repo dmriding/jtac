@@ -226,6 +226,38 @@ fn three_parts(v: &Value) {
     }
 }
 
+/// The pull request job runs no check where the install its policy names has not run.
+#[test]
+fn the_pull_request_job_runs_no_check_where_the_install_has_not_run() {
+    let repo = Repo::init(&[]);
+    let policy = format!(
+        "version = 3\n[checks.ok]\nrun = [\"{}\", \"--version\"]\n\
+         [install]\nrun = [\"mkdir\", \"deps\"]\nmakes = [\"deps\"]\n",
+        me()
+    );
+    repo.write(".jtac/policy.toml", policy.as_bytes());
+    repo.write(".gitignore", b"*.profraw\n");
+    repo.commit("main");
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    repo.write("a.txt", b"a\n");
+    repo.commit("a");
+    let ran = jtac(&repo, &["ci", "--base", "main", "--json"]);
+    assert_eq!(ran.code, 2, "{}{}", ran.stdout, ran.stderr);
+    let v: Value = serde_json::from_str(&ran.stderr).unwrap();
+    let how = v["error"]["how"].as_str().unwrap();
+    assert!(
+        how.ends_with("In a CI job, run it in a step before jtac's."),
+        "{v}"
+    );
+    std::fs::create_dir(repo.path().join("deps")).unwrap();
+    let (code, v) = ci(&repo);
+    assert_eq!(
+        (code, &v["verdict"]["banner"]),
+        (0, &"CLEARED HOT".into()),
+        "{v}"
+    );
+}
+
 #[test]
 fn a_clean_pull_request_with_an_agreeing_trusted_head_root_passes_and_writes_no_root_or_state() {
     let p = pr(Trusts::Dev);

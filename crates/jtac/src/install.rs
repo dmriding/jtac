@@ -37,23 +37,27 @@ impl Uninstalled {
             .map(|p| format!("`{}`", plain(p)))
             .collect();
         format!(
-            "{} is not in this work tree: the install has not run here",
+            "{} is not in this work tree, so the install has not run here",
             named.join(", ")
         )
     }
 
-    /// The next step.
+    /// The next step on this machine. A path made by hand is the predictable dodge.
     pub fn how(&self) -> String {
         format!(
-            "Run `{}` here, then `jtac check`. Not `jtac check --keep-going`: no check can \
-             say anything until it has run.",
+            "Run `{}` in this work tree, then `jtac check`. Not `mkdir`: a path made by hand \
+             only hides that the install never ran.",
             plain(&self.run)
         )
     }
 
-    /// The team gate's refusal: it runs no check in a tree that cannot run them.
-    pub fn refusal(&self) -> Refusal {
-        Refusal::new(format!("no check ran: {}.", self.what()), WHY, self.how())
+    /// The refusal to run checks here; `ci` where the gate can be a CI job's step.
+    pub fn refusal(&self, ci: bool) -> Refusal {
+        let mut how = self.how();
+        if ci {
+            how.push_str(" In a CI job, run it in a step before jtac's.");
+        }
+        Refusal::new(format!("no check ran: {}.", self.what()), WHY, how)
     }
 }
 
@@ -93,15 +97,28 @@ mod tests {
             absent: vec!["node_modules".into(), "a\u{1b}b".into()],
             run: "pnpm install --frozen-lockfile".into(),
         };
-        let r = u.refusal();
-        assert!(r.what.contains("`node_modules`, `a b`"), "{}", r.what);
-        assert!(r.why.contains("not the change's"), "{}", r.why);
+        let machine = u.refusal(false);
         assert!(
-            r.how
-                .starts_with("Run `pnpm install --frozen-lockfile` here"),
+            machine.what.contains("`node_modules`, `a b`"),
             "{}",
-            r.how
+            machine.what
         );
-        assert!(r.how.contains("Not `jtac check --keep-going`"), "{}", r.how);
+        assert!(machine.why.contains("not the change's"), "{}", machine.why);
+        assert!(
+            (machine.how).starts_with(
+                "Run `pnpm install --frozen-lockfile` in this work tree, then `jtac check`. \
+                 Not `mkdir`"
+            ),
+            "{}",
+            machine.how
+        );
+        assert!(!machine.how.contains("CI job"), "{}", machine.how);
+        let ci = u.refusal(true);
+        assert!(
+            ci.how
+                .ends_with("In a CI job, run it in a step before jtac's."),
+            "{}",
+            ci.how
+        );
     }
 }

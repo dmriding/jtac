@@ -173,8 +173,9 @@ fn starter(repo: &Path) -> Result<String, Refusal> {
     let detected = detect::detect(repo, detect::Again::Init)?;
     let mut policy = jtac_policy::default_policy(&detected);
     policy.version = 3;
-    let file = |name: &str| repo.join(name).is_file();
-    policy.install = (detected.javascript.as_ref()).map(|js| Install::for_tree(js.runner, &file));
+    let text = |name: &str| std::fs::read_to_string(repo.join(name)).ok();
+    policy.install =
+        (detected.javascript.as_ref()).and_then(|js| Install::for_tree(js.runner, &text));
     Ok(format!(
         "# This clone's own gate: no commit holds it, and nothing of it leaves this machine.\n\
          # The checks are what jtac found in the tree; make them the ones CI runs.\n{}",

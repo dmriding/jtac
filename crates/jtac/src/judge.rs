@@ -132,7 +132,8 @@ pub fn adoption(repo: &Path, head: &Head) -> Result<Adoption, Refusal> {
 /// Run the rules and the checks on `head` and decide. Every offered waiver is given to the
 /// verdict; it keeps the ones in scope and only those become leaves (DESIGN.md section 9.4).
 /// A gate that holds every check is offered the body of each `ci` check; one it was not
-/// offered is a refusal, never a failed verdict, which would record a result nobody read.
+/// offered is a refusal, never a failed verdict, which would record a result nobody read. A
+/// tree without the policy's install is refused too: every team gate comes through here.
 pub fn judge(
     repo: &Path,
     loaded: &Loaded,
@@ -142,6 +143,9 @@ pub fn judge(
     reuse: Reuse,
     offered: &Offered,
 ) -> Result<Judged, Refusal> {
+    if let Some(u) = crate::install::uninstalled(repo, &loaded.policy) {
+        return Err(u.refusal(true));
+    }
     let checks = offered.checks;
     let offered_for = |id: &str| offered.observed.iter().any(|c| c.body().id == id);
     let unread = loaded.policy.ci_checks().find(|(id, _)| !offered_for(id));

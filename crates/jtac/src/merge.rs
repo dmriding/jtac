@@ -177,9 +177,6 @@ pub fn check(a: &CheckArgs, cwd: &Path) -> Result<Printed, Refusal> {
     let mut notes = Vec::new();
     let policies = ci::policies(repo, &job.head, &job.old, &job.old.commit.hex(), &mut notes)?;
     let (loaded, policy_from) = policies.judging();
-    if let Some(u) = crate::install::uninstalled(repo, &loaded.policy) {
-        return Err(u.refusal());
-    }
     let head_policy = head_policy(repo, &job.from, &mut notes);
     let tool = coverage::verifier(repo)?;
     let keeper = Keeper {
