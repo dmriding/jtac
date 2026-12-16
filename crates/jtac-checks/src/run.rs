@@ -3,7 +3,7 @@
 
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -73,7 +73,15 @@ pub(crate) struct Probed {
 /// never `skipped`. The version probe spends from the same timeout; a probe that exhausts it
 /// means the check never starts.
 pub fn run(spec: &Spec, ctx: &Context) -> Ran {
-    run_probed(spec, ctx, probe(spec, ctx))
+    run_probed(spec, ctx, probe(spec, ctx), false)
+}
+
+/// [`run`], then kill what the check left running in its process group, or its job object on
+/// Windows: in a tree the next check runs in, nothing of this one may write after it
+/// (`a_process_a_check_leaves_on_main_is_gone_before_the_next`). A process that left the
+/// group is beyond it.
+pub fn run_reaped(spec: &Spec, ctx: &Context) -> Ran {
+    run_probed(spec, ctx, probe(spec, ctx), true)
 }
 
 /// What `spec`'s tool says its version is; empty where no probe knows the tool.
@@ -84,7 +92,10 @@ pub fn tool_version(spec: &Spec, ctx: &Context) -> String {
 pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     let started = Instant::now();
     let tool_version = probe_argv(&spec.argv)
-        .and_then(|argv| execute(&argv, spec, &ctx.cwd, 4096, PROBE_TIMEOUT.min(spec.timeout)).ok())
+        .and_then(|argv| {
+            let timeout = PROBE_TIMEOUT.min(spec.timeout);
+            execute(&argv, spec, &ctx.cwd, 4096, timeout, false).ok()
+        })
         .filter(|e| e.finished && e.exit == 0)
         .map_or_else(String::new, |e| first_line(&e.stdout.bytes));
     Probed {
@@ -93,7 +104,7 @@ pub(crate) fn probe(spec: &Spec, ctx: &Context) -> Probed {
     }
 }
 
-pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
+pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed, reap: bool) -> Ran {
     let Probed {
         tool_version,
         started,
@@ -102,7 +113,7 @@ pub(crate) fn run_probed(spec: &Spec, ctx: &Context, probed: Probed) -> Ran {
     let exec = if left.is_zero() {
         Err(io::ErrorKind::TimedOut.into())
     } else {
-        execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left)
+        execute(&spec.argv, spec, &ctx.cwd, ctx.capture_cap, left, reap)
     };
     let missing = matches!(&exec, Err(e) if e.kind() == io::ErrorKind::NotFound);
     let absent = missing && !spec.argv[0].contains(['/', '\\']);
@@ -148,6 +159,7 @@ fn execute(
     cwd: &Path,
     cap: usize,
     timeout: Duration,
+    reap: bool,
 ) -> io::Result<Exec> {
     let (argv0, args) = argv
         .split_first()
@@ -163,10 +175,7 @@ fn execute(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
     });
-    #[cfg(unix)]
-    command.wrap(process_wrap::std::ProcessGroup::leader());
-    #[cfg(windows)]
-    command.wrap(process_wrap::std::JobObject);
+    grouped(&mut command);
     let started = Instant::now();
     let deadline = started + timeout;
     let mut child = command.spawn()?;
@@ -178,6 +187,9 @@ fn execute(
         finished = false;
         settled(&[&stdout, &stderr], Instant::now() + GRACE);
     }
+    if reap {
+        let _ = child.start_kill();
+    }
     Ok(Exec {
         exit: status.map_or(-1, exit_code),
         finished,
@@ -185,6 +197,42 @@ fn execute(
         stderr: stderr.take(),
         duration: started.elapsed(),
     })
+}
+
+/// Run `command` to its end, as `Command::output` does, in a process group of its own (a job
+/// object on Windows), and kill what it left there when it ends
+/// (`a_process_the_install_leaves_on_main_is_gone_before_the_check`).
+pub fn output_reaped(command: Command) -> io::Result<Output> {
+    let mut command = CommandWrap::from(command);
+    (command.command_mut().stdin(Stdio::null()))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    grouped(&mut command);
+    let mut child = command.spawn()?;
+    let stdout = drain(child.stdout().take(), usize::MAX);
+    let stderr = drain(child.stderr().take(), usize::MAX);
+    let status = loop {
+        match poll(child.as_mut()) {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => thread::sleep(POLL),
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = child.start_kill();
+    let status = status?;
+    settled(&[&stdout, &stderr], Instant::now() + GRACE);
+    Ok(Output {
+        status,
+        stdout: stdout.take().bytes,
+        stderr: stderr.take().bytes,
+    })
+}
+
+fn grouped(command: &mut CommandWrap) {
+    #[cfg(unix)]
+    command.wrap(process_wrap::std::ProcessGroup::leader());
+    #[cfg(windows)]
+    command.wrap(process_wrap::std::JobObject);
 }
 
 // The leader's exit reaps nothing it left behind; `settled` is what bounds those.

@@ -20,6 +20,7 @@ fn spec(argv: Vec<String>, timeout: Duration) -> Spec {
         argv,
         timeout,
         env: std::collections::BTreeMap::new(),
+        before_env: std::collections::BTreeMap::new(),
     }
 }
 

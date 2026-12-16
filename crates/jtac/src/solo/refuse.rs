@@ -183,6 +183,79 @@ pub fn fence(why: &Refuse, tip: Option<&Head>, r: &Ref, policy: &Path) -> Refusa
     }
 }
 
+/// `jtac check --before` where origin holds none of this history.
+pub fn no_main() -> Refusal {
+    Refusal::new(
+        "there is no commit of origin's default branch to run a check on: origin holds none of \
+         this history.",
+        "A check run on main says whether it fails without the change; here all of it is the \
+         change.",
+        "Fix what `jtac check` reports. Once origin's default branch holds a commit of this \
+         history, `jtac check --before <id>` has one to run on.",
+    )
+}
+
+/// The path for main's work tree holds something jtac did not make.
+pub fn not_side(path: &Path) -> Refusal {
+    Refusal::new(
+        format!(
+            "{} is there, and is no work tree jtac made for this clone.",
+            at(path)
+        ),
+        "jtac resets and cleans the tree it runs main in, so it only takes one it made.",
+        format!(
+            "Move {} aside, or name another path: `git config jtac.beforetree <dir>`; then \
+             `jtac check --before` again.",
+            at(path)
+        ),
+    )
+}
+
+/// git would not add main's work tree at `path`.
+pub fn side_taken(path: &Path, why: &str) -> Refusal {
+    let shown = path.to_string_lossy().replace('\\', "/");
+    Refusal::new(
+        format!("{} could not be made main's work tree: {why}.", at(path)),
+        "A work tree git already knows of may hold someone's work, so jtac takes over none.",
+        format!(
+            "If jtac made it and it holds nothing of yours, `git worktree remove --force {}`; \
+             else name another path: `git config jtac.beforetree <dir>`. Then `jtac check \
+             --before` again.",
+            quoted(&shown, "<dir>")
+        ),
+    )
+}
+
+/// Another `jtac check --before` of this clone holds main's work tree.
+pub fn busy() -> Refusal {
+    Refusal::new(
+        "another `jtac check --before` of this clone is running checks on main.",
+        "Every work tree of a clone runs main in one tree, and a reset or clean under a running \
+         check would be kept as main's failure.",
+        "Run `jtac check --before` again once that one ends. Deleting the lock file ends \
+         nothing: the lock lasts as long as that run, and a new file only lets the two collide.",
+    )
+}
+
+/// The install did not leave main's work tree ready for a check.
+pub fn side_install(run: &str, side: &Path, why: &str) -> Refusal {
+    Refusal::new(
+        format!(
+            "main's tree is not ready for a check: `{}` in {} {why}.",
+            plain(run),
+            at(side)
+        ),
+        "A check run on main without its install fails for want of it, and that failure would \
+         be taken for main's.",
+        format!(
+            "Run `{}` in {} to see why and fix it, or fix `[install]` in this clone's policy; \
+             then `jtac check --before` again.",
+            plain(run),
+            at(side)
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,6 +286,11 @@ mod tests {
             no_secret("0123456789ab:a.py:1"),
             a_persons("a.py:1", "CLAUDECODE"),
             not_own("because"),
+            no_main(),
+            not_side(path),
+            side_taken(path, "it is registered"),
+            busy(),
+            side_install("npm ci", path, "exited 1"),
             no_default(&Unnamed::Head),
             no_default(&Unnamed::Narrow),
             no_default(&Unnamed::Remote(None)),

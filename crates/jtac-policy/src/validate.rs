@@ -43,21 +43,26 @@ pub fn validate(p: &Policy) -> Result<(), PolicyError> {
             timeout_secs,
             reads,
             env,
+            before_env,
         } = &check.source
         else {
             continue;
         };
         newer(p.version, reads.is_some(), || format!("checks.{id}.reads"))?;
-        newer(p.version, !env.is_empty(), || format!("checks.{id}.env"))?;
-        let id = id.clone();
-        for (name, value) in env {
-            if let Some(why) = not_a_variable(name, value) {
-                return Err(PolicyError::Env {
-                    key: format!("checks.{id}.env.{}", shown(name)),
-                    detail: why.to_owned(),
-                });
+        for (table, vars) in [("env", env), ("before_env", before_env)] {
+            newer(p.version, !vars.is_empty(), || {
+                format!("checks.{id}.{table}")
+            })?;
+            for (name, value) in vars {
+                if let Some(why) = not_a_variable(name, value) {
+                    return Err(PolicyError::Env {
+                        key: format!("checks.{id}.{table}.{}", shown(name)),
+                        detail: why.to_owned(),
+                    });
+                }
             }
         }
+        let id = id.clone();
         if argv.first().is_none_or(String::is_empty) {
             return Err(PolicyError::EmptyArgv { id });
         }

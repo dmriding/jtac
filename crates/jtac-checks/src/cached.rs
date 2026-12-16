@@ -58,7 +58,7 @@ pub fn run_cached(
     {
         return Ok(Checked::Hit(hit));
     }
-    let ran = run_probed(spec, ctx, probed);
+    let ran = run_probed(spec, ctx, probed, false);
     let node = Node {
         tree,
         policy,
@@ -90,6 +90,7 @@ mod tests {
             argv: argv.iter().map(|s| (*s).to_owned()).collect(),
             timeout: Duration::from_secs(60),
             env: std::collections::BTreeMap::new(),
+            before_env: std::collections::BTreeMap::new(),
         }
     }
 

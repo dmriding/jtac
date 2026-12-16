@@ -110,6 +110,7 @@ pub fn default_policy(d: &Detected) -> Policy {
                 timeout_secs,
                 reads: None,
                 env: BTreeMap::new(),
+                before_env: BTreeMap::new(),
             },
             required: true,
         };
@@ -164,6 +165,7 @@ mod tests {
                         timeout_secs: *timeout_secs,
                         reads: None,
                         env: BTreeMap::new(),
+                        before_env: BTreeMap::new(),
                     },
                     required: true,
                 };

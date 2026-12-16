@@ -196,11 +196,13 @@ mod tests {
     fn version_3_refusal_table() {
         let reads = format!("{CHECK}reads = [\"src/**\"]\n");
         let env = format!("{CHECK}env = {{ A = \"b\" }}\n");
+        let before = format!("{CHECK}before_env = {{ NX_BASE = \"{{base}}\" }}\n");
         let files = "[files]\nunchecked = [\"**/*.md\"]\n";
         let table: &[(&str, &str)] = &[
             (&format!("version = 1\n{reads}"), "newer"),
             (&format!("version = 2\n{reads}"), "newer"),
             (&format!("version = 2\n{env}"), "newer"),
+            (&format!("version = 2\n{before}"), "newer"),
             (&format!("version = 2\n{files}"), "newer"),
             (&format!("version = 3\n{CHECK}reads = []"), "parse"),
             (&format!("version = 1\n{CHECK}reads = []"), "parse"),
@@ -225,11 +227,15 @@ mod tests {
                 "env",
             ),
             (&format!("version = 3\n{CHECK}env = {{ A = 1 }}"), "parse"),
+            (
+                &format!("version = 3\n{CHECK}before_env = {{ JTAC_BASE = \"{{base}}\" }}"),
+                "env",
+            ),
         ];
         for (text, want) in table {
             assert_eq!(refused(text), *want, "{text:?}");
         }
-        for ok in [reads, env, files.to_owned()] {
+        for ok in [reads, env, before, files.to_owned()] {
             parse(&format!("version = 3\n{ok}")).unwrap();
         }
     }

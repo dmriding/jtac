@@ -45,6 +45,11 @@ impl Solo<'_> {
         let rows = self.rows(span.tree, here.tree, &a.checks, &mut Vec::new())?;
         let mut notes = Vec::new();
         let (ran, missing, disk) = self.run_due(a, &rows, span.tree, &here, &mut notes)?;
+        if a.before {
+            let after = self.on_disk()?;
+            let rows = self.rows(span.tree, after.tree, &a.checks, &mut Vec::new())?;
+            self.before(head, &span, &rows, &after, !a.checks.is_empty(), &mut notes)?;
+        }
         let ask = self.ask(&a.checks)?;
         let mut j = self.judge(head, disk, &ask)?;
         let commit = head.commit.hex();
@@ -172,7 +177,7 @@ impl Solo<'_> {
     /// What check `id` reads that this work tree does not hold: to run it would be to keep
     /// what it came to for files it never saw
     /// (`a_check_that_reads_what_is_not_checked_out_is_not_run`).
-    fn missing(&self, id: &str, here: &OnDisk) -> Result<Vec<String>, Refusal> {
+    pub(super) fn missing(&self, id: &str, here: &OnDisk) -> Result<Vec<String>, Refusal> {
         if here.absent.is_empty() {
             return Ok(Vec::new());
         }
@@ -263,7 +268,7 @@ fn rank(id: &str, last: &BTreeMap<String, Run>) -> (bool, u64) {
     }
 }
 
-fn some(paths: &[String]) -> String {
+pub(super) fn some(paths: &[String]) -> String {
     let shown: Vec<String> = (paths.iter().take(NAMED))
         .map(|p| format!("`{}`", crate::output::plain(p)))
         .collect();

@@ -153,6 +153,11 @@ pub struct CheckArgs {
     /// that would stop the push ends the run
     #[arg(long, conflicts_with = "from")]
     pub keep_going: bool,
+    /// Under a clone's own policy: then run these checks, or each that failed on this change,
+    /// on origin's default branch in a work tree beside this one, to show whether they fail
+    /// without the change
+    #[arg(long, conflicts_with = "from")]
+    pub before: bool,
     /// Diff from the merge base of REV and HEAD instead of the nearest covered ancestor,
     /// the upstream, or the default branch
     #[arg(long, value_name = "REV")]
@@ -384,6 +389,7 @@ mod tests {
             preview: false,
             fresh: false,
             keep_going: false,
+            before: false,
             base: Some("def".into()),
             from: Some("abc".into()),
             results: results.map(Into::into),
@@ -438,22 +444,32 @@ mod tests {
     }
 
     #[test]
+    fn before_names_checks_and_is_not_the_merge_jobs() {
+        let cli = Cli::try_parse_from(["jtac", "check", "web", "--before", "--fresh"]).unwrap();
+        let Some(Command::Check(a)) = cli.command else {
+            panic!("not a check");
+        };
+        assert_eq!(
+            (a.checks, a.before, a.fresh),
+            (vec!["web".to_owned()], true, true)
+        );
+        let merge = ["jtac", "check", "--before", "--from=a", "--base=b"];
+        assert!(Cli::try_parse_from(merge).is_err());
+    }
+
+    #[test]
     fn check_flags_parse_and_unknown_commands_land_in_other() {
         let cli = Cli::try_parse_from(["jtac", "check", "--preview", "--base", "main", "--json"])
             .unwrap();
         assert_eq!(
             cli.command,
             Some(Command::Check(CheckArgs {
-                checks: Vec::new(),
                 preview: true,
-                fresh: false,
-                keep_going: false,
                 base: Some("main".into()),
                 from: None,
-                results: None,
-                branch: None,
                 push: None,
                 json: true,
+                ..merge(None, None)
             }))
         );
         let cli = Cli::try_parse_from([

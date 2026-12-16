@@ -337,6 +337,18 @@ impl Refusal {
         )
     }
 
+    /// `jtac check --before` under the team's gate.
+    pub fn before() -> Self {
+        Self::new(
+            "`jtac check --before` is for a clone with a gate of its own, and this clone's gate \
+             is the team's.",
+            "A root judges one tree. Whether a failure is the change's or main's is asked before \
+             a push from a clone's own gate; here a check main fails too takes a waiver.",
+            "Run `jtac check`; for a check that fails on main too, `jtac waive --rule <rule> \
+             --path <path> --expires <days> --reason \"<reason>\"`.",
+        )
+    }
+
     /// HEAD or the work tree changed between the preflight and the write.
     pub fn moved(dirty: Option<&str>) -> Self {
         let what = match dirty {
@@ -854,6 +866,7 @@ mod tests {
             Refusal::policy_bytes(),
             uninstalled.refusal(false),
             uninstalled.refusal(true),
+            Refusal::before(),
             Refusal::policy_not_held("verify", &["abc123"], None),
             Refusal::policy_not_held("release", &["abc123"], Some("up\nnegotiation: forged")),
             Refusal::internal("hash"),

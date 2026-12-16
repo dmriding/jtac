@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use jtac_checks::git::{GitError, git_with};
+use jtac_checks::git::{GitError, git_in, git_with};
 use jtac_checks::{Proof, ProofKey};
 use jtac_core::{GitOid, canonical_bytes, from_canonical};
 
@@ -121,6 +121,37 @@ fn written(repo: &Path, index: &str) -> Result<(String, Vec<String>), GitError> 
     }
     let hex = run(&["write-tree", "--missing-ok"], None)?;
     Ok((String::from_utf8_lossy(&hex).trim().to_owned(), absent))
+}
+
+/// What of its index the work tree at `repo` does not hold as its index has it: an entry
+/// sparse checkout or an index bit hides, a submodule not checked out, and what `git status`
+/// says differs (`a_check_main_is_not_held_whole_for_is_not_run_there`).
+pub fn unheld(repo: &Path) -> Result<Vec<String>, GitError> {
+    let nul = |out: Vec<u8>| -> Vec<Vec<u8>> {
+        (out.split(|b| *b == 0).filter(|e| !e.is_empty()))
+            .map(<[u8]>::to_vec)
+            .collect()
+    };
+    let mut out = Vec::new();
+    for entry in nul(git_in(repo, &["ls-files", "-s", "-v", "-z"], &[])?) {
+        let path = entry.splitn(2, |b| *b == b'\t').nth(1).unwrap_or_default();
+        let name = String::from_utf8_lossy(path).into_owned();
+        let link = entry.get(2..).is_some_and(|e| e.starts_with(GITLINK));
+        if entry[0] != b'H' || (link && !checked_out(&repo.join(&name))?) {
+            out.push(name);
+        }
+    }
+    let status = [
+        "status",
+        "--porcelain",
+        "-z",
+        "--untracked-files=no",
+        "--ignore-submodules=none",
+    ];
+    for entry in nul(git_in(repo, &status, &[])?) {
+        out.push(String::from_utf8_lossy(entry.get(3..).unwrap_or_default()).into_owned());
+    }
+    Ok(out)
 }
 
 /// Whether the submodule at `at` is checked out, and each one inside it
