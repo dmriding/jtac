@@ -633,18 +633,18 @@ dependencies = [
 
 [[package]]
 name = "shuck-ast"
-version = "0.2.12"
+version = "0.2.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0aebe24833955e3a3188db994fad4235d3c15bcbf23bc2ff14bed7d5f8844306"
+checksum = "2ccc8861ff2cc3995b71c305ae8dc9b6b2c5e56d5aaa0a5b321ba737f46d86a4"
 dependencies = [
  "compact_str",
 ]
 
 [[package]]
 name = "shuck-parser"
-version = "0.2.12"
+version = "0.2.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd7a75704d1d3983972e317b55971390f9a80c4db0af9982a3473334658ffecb"
+checksum = "025fb835e52d96f71e3b54f92d6b613e10d668a116572b6bc4bcf1f63b05e827"
 dependencies = [
  "memchr",
  "shuck-ast",
